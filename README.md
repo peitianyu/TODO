@@ -7,6 +7,8 @@
 Win11 便签的正经替代：卡片墙 + 独立便签窗口 + 桌面贴纸 + 托盘常驻。
 单文件 exe，没有账号、没有云、没有数据库。
 
+**[下载 Windows 版](https://github.com/peitianyu/TODO/releases/latest)** · 2 MB 单文件，解压即用
+
 <img src="doc/screenshots/list.png" width="430" alt="便签列表：搜索、逾期/今日/#标签 筛选、卡片上的待办数">
 
 </div>
