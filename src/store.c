@@ -147,8 +147,7 @@ static void copy_trim(char *dst, size_t cap, const char *src, size_t len) {
     dst[len] = 0;
 }
 
-static void strip_trailing_meta(char *s) {
-    for (;;) {
+static void strip_trailing_meta(char *s) {    for (;;) {
         size_t n = strlen(s);
         while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) s[--n] = 0;
         if (n < 2 || s[n - 1] != ')') return;
@@ -163,11 +162,55 @@ static void strip_trailing_meta(char *s) {
     }
 }
 
+/* ---- 标签 ---- */
+
+/* 标签字符：字母数字、_、-，以及 UTF-8 多字节（中文标签也认） */
+static bool tag_char(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '-' || c >= 0x80;
+}
+
+static bool tag_same(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return *a == *b;
+}
+
+static void note_add_tag(tp_note *n, const char *tag, size_t len) {
+    char buf[TP_TAG_LEN];
+    if (!len) return;
+    if (len >= sizeof buf) return;                 /* 过长的当拼写错误处理 */
+    memcpy(buf, tag, len);
+    buf[len] = 0;
+    for (int i = 0; i < n->tag_count; i++)
+        if (tag_same(n->tags[i], buf)) return;
+    if (n->tag_count >= TP_NOTE_TAGS) return;
+    snprintf(n->tags[n->tag_count], TP_TAG_LEN, "%s", buf);
+    n->tag_count++;
+}
+
+/* 一行里的 #tag：`#` 前必须是行首或空白，避免 URL#frag / a#b；`# 标题` 不算 */
+static void scan_line_tags(const char *p, size_t len, tp_note *n) {
+    for (size_t i = 0; i < len; i++) {
+        if (p[i] != '#') continue;
+        if (i > 0 && p[i - 1] != ' ' && p[i - 1] != '\t') continue;
+        size_t j = i + 1;
+        while (j < len && tag_char((unsigned char)p[j])) j++;
+        if (j > i + 1) note_add_tag(n, p + i + 1, j - i - 1);
+        i = j - 1;
+    }
+}
+
 static void analyse_body(const char *body, size_t len, tp_note *n) {
     n->title[0] = 0;
     n->preview[0] = 0;
     n->open_tasks = 0;
     n->done_tasks = 0;
+    n->tag_count = 0;
 
     const char *end = body + len;
     const char *p = body;
@@ -184,6 +227,8 @@ static void analyse_body(const char *body, size_t len, tp_note *n) {
         else if (ql >= 3 && memcmp(q, "\xE2\x98\x91", 3) == 0) n->done_tasks++;
         else if (ql >= 5 && memcmp(q, "- [ ]", 5) == 0) n->open_tasks++;
         else if (ql >= 5 && memcmp(q, "- [x]", 5) == 0) n->done_tasks++;
+
+        scan_line_tags(p, ln, n);
 
         size_t sl = 0;
         const char *s = skip_marker(p, ln, &sl);
@@ -449,6 +494,33 @@ static void scan_subdirs(tp_app *a) {
 
 void tp_scan_categories(tp_app *a) { scan_subdirs(a); }
 
+/* 所有便签用到的标签去重后排序，给列表顶部的 chips；筛选标签消失时回到全部 */
+static int cmp_tag_str(const void *pa, const void *pb) {
+    return strcmp((const char *)pa, (const char *)pb);
+}
+
+static void collect_tags(tp_app *a) {
+    a->tag_count = 0;
+    for (int i = 0; i < a->count; i++) {
+        const tp_note *n = &a->items[i];
+        for (int t = 0; t < n->tag_count; t++) {
+            bool found = false;
+            for (int k = 0; k < a->tag_count; k++)
+                if (tag_same(a->tags[k], n->tags[t])) { found = true; break; }
+            if (!found && a->tag_count < TP_TAGS_MAX)
+                snprintf(a->tags[a->tag_count++], TP_TAG_LEN, "%s", n->tags[t]);
+        }
+    }
+    qsort(a->tags, (size_t)a->tag_count, TP_TAG_LEN, cmp_tag_str);
+
+    if (a->tag_filter[0]) {
+        bool found = false;
+        for (int k = 0; k < a->tag_count; k++)
+            if (tag_same(a->tags[k], a->tag_filter)) { found = true; break; }
+        if (!found) a->tag_filter[0] = 0;
+    }
+}
+
 void tp_store_reload(tp_app *a) {
     a->count = 0;
     scan_subdirs(a);
@@ -476,6 +548,7 @@ void tp_store_reload(tp_app *a) {
             if (strcmp(a->items[i].name, keep) == 0) { idx = i; break; }
         a->selected = idx;
     }
+    collect_tags(a);
 }
 
 static bool ensure_dir(const char *p) {
@@ -964,6 +1037,13 @@ bool tp_note_matches(const tp_note *n, const char *q) {
     char hay[TP_TITLE_CAP + TP_PREV_CAP + 2];
     snprintf(hay, sizeof hay, "%s %s", n->title, n->preview);
     return contains_ci(hay, q);
+}
+
+bool tp_note_has_tag(const tp_note *n, const char *tag) {
+    if (!n || !tag || !tag[0]) return false;
+    for (int i = 0; i < n->tag_count; i++)
+        if (tag_same(n->tags[i], tag)) return true;
+    return false;
 }
 
 void tp_format_date(long long mtime, char *out, size_t cap) {

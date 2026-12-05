@@ -82,7 +82,7 @@ graph LR
 |---|---|---|
 | 路径 | `root / notes / trash / archive` | `tp_store_init`、`tp_open_single` |
 | 数据（扫描结果） | `items[TP_MAX_NOTES]`、`count`、`cats[]`、`cat_count` | `tp_store_reload` 之后的 `store` |
-| 列表视图态 | `query`、`selected`、`show_archive`、`cat_filter`、`ctx_index`、`act_kind/act_index/act_cat`、`arc_*`、`force_hover`、`card_rect[]` | `ui.c` |
+| 列表视图态 | `query`、`tag_filter`、`selected`、`show_archive`、`cat_filter`、`ctx_index`、`act_kind/act_index/act_cat`、`arc_*`、`force_hover`、`card_rect[]` | `ui.c` |
 | 编辑器态 | `body`、`front`、`dirty/dirty_at`、`save_failed`、`editor_open/editor_index/editor_name`、`ontop`、`focus_editor` | `ui.c` 改、`store.c` 读写 |
 
 生命周期：
@@ -104,6 +104,7 @@ graph LR
 │  ├─ 20261205-085504.md        一便签一文件，文件名 = 创建时间戳
 │  ├─ archive\<分类>\*.md       归档（分类 = 子目录名）
 │  └─ assets\*.png              粘贴的图片
+├─ state\windows\*.ini          窗口位置/大小（每个窗口一份）
 └─ trash\*.md                   删除（同名冲突时加 .<时间戳>）
 ```
 
@@ -115,6 +116,8 @@ graph LR
 | 颜色 | front matter `color: yellow\|green\|pink\|purple\|blue\|gray` |
 | 列表置顶（排序） | front matter `pinned: true` |
 | 窗口钉住（TopMost） | front matter `ontop: true` |
+| 窗口位置/大小 | `state/windows/<key>.ini`（不进 md） |
+| 标签 `#tag` | **不存**，扫描正文时提取（`scan_line_tags`），列表汇总去重后做 chips |
 | 标题 / 预览 / 待办计数 | **不存**，每次扫描正文实时算（`analyse_body`） |
 | 任务状态 | 正文行首符号：`☐ ☑ ✘` 或 `- [ ] - [x] - [-]` |
 | 完成/开始/取消时间 | 行尾 `@done(...) @started(...) @cancelled(...)`，解析标题时剥掉 |

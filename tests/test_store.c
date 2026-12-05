@@ -56,6 +56,23 @@ int main(void) {
     assert(tp_load_body(&a, 0));
     assert(strstr(a.body, "☐ 第一条任务") != NULL);
 
+    /* #标签：一行多个、重复去重；URL 片段与 `## 标题` 不算 */
+    snprintf(a.body, sizeof a.body,
+             "#工作 今天\n- [ ] #工作 #Home\n见 http://x#frag 与 #工作\n## 二级标题\n#123\n");
+    a.dirty = true;
+    assert(tp_save_body(&a));
+    tp_store_reload(&a);
+    assert(a.items[0].tag_count == 3);              /* 工作 / Home / 123 */
+    assert(tp_note_has_tag(&a.items[0], "工作"));
+    assert(tp_note_has_tag(&a.items[0], "home"));  /* 大小写不敏感 */
+    assert(tp_note_has_tag(&a.items[0], "123"));
+    assert(!tp_note_has_tag(&a.items[0], "frag"));
+    assert(!tp_note_has_tag(&a.items[0], "二级标题"));
+    assert(a.tag_count == 3);                       /* 列表顶部汇总去重排序 */
+    assert(strcmp(a.tags[0], "123") == 0);
+    assert(strcmp(a.tags[1], "Home") == 0);
+    assert(strcmp(a.tags[2], "工作") == 0);
+
     assert(tp_set_color(&a, 0, TP_BLUE));
     tp_store_reload(&a);
     assert(a.items[0].color == TP_BLUE);

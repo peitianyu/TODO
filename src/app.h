@@ -15,6 +15,9 @@
 #define TP_FRONT_CAP 1024
 #define TP_CAT_MAX   12
 #define TP_CAT_LEN   64
+#define TP_TAG_LEN   24    /* 单个标签（不含 #） */
+#define TP_NOTE_TAGS 8     /* 每条便签最多记几个标签 */
+#define TP_TAGS_MAX  24    /* 列表顶部最多显示几个标签 */
 
 /* 归档筛选：-1 全部，-2 未分类，0..cat_count-1 对应 cats[i] */
 #define TP_CAT_ALL    (-1)
@@ -29,6 +32,8 @@ typedef struct {
     char title[TP_TITLE_CAP];
     char preview[TP_PREV_CAP];
     char cat[TP_CAT_LEN];             /* 归档分类（空 = 未分类） */
+    char tags[TP_NOTE_TAGS][TP_TAG_LEN]; /* 正文里的 #标签（去重） */
+    int  tag_count;
     int  open_tasks;
     int  done_tasks;
     long long mtime;
@@ -45,8 +50,7 @@ typedef struct {
     bool show_archive;                /* 列表当前显示的是归档目录 */
     char cats[TP_CAT_MAX][TP_CAT_LEN]; /* 归档分类（UTF-8，给界面用） */
     char cat_dir[TP_CAT_MAX][TP_CAT_LEN]; /* 同名目录的真实名字（Windows 是 ANSI） */
-    int  cat_count;
-    int  cat_filter;                  /* TP_CAT_ALL / TP_CAT_NONE / 分类下标 */
+    int  cat_count;    int  cat_filter;                  /* TP_CAT_ALL / TP_CAT_NONE / 分类下标 */
     int  ctx_index;                   /* 右键菜单作用的便签下标（-1 无） */
     int  act_kind;                    /* 菜单选的动作，循环结束后再执行 */
     int  act_index;                   /* 动作作用的便签下标 */
@@ -61,6 +65,10 @@ typedef struct {
 
     char query[96];
     int selected;
+    /* 标签筛选：空 = 全部；tags/tag_count 由扫描后的 collect_tags 汇总 */
+    char tag_filter[TP_TAG_LEN];
+    char tags[TP_TAGS_MAX][TP_TAG_LEN];
+    int  tag_count;
 
     bool editor_open;
     bool editor_was_open;
@@ -132,6 +140,7 @@ bool tp_save_clipboard_image(const char *path);
 const cui_color *tp_palette(void);
 const char *tp_color_name(int c);
 bool tp_note_matches(const tp_note *n, const char *q);
+bool tp_note_has_tag(const tp_note *n, const char *tag);
 void tp_format_date(long long mtime, char *out, size_t cap);
 
 /* ---- window.c ---- */

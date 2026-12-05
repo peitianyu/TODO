@@ -220,8 +220,11 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     /* 可见（匹配搜索）的便签下标：键盘导航和绘制共用一份，数组顺序即上下键顺序 */
     int vis[TP_MAX_NOTES];
     int vn = 0;
-    for (int i = 0; i < a->count; i++)
-        if (tp_note_matches(&a->items[i], a->query)) vis[vn++] = i;
+    for (int i = 0; i < a->count; i++) {
+        if (!tp_note_matches(&a->items[i], a->query)) continue;
+        if (a->tag_filter[0] && !tp_note_has_tag(&a->items[i], a->tag_filter)) continue;
+        vis[vn++] = i;
+    }
 
     /* Enter / Del 只认按下的那一帧，按住不放不会连开窗口 */
     static bool enter_down, del_down;
@@ -234,10 +237,12 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     bool nav = false;
 
     if (!a->confirm_delete && !a->arc_new_open) {
-        /* Esc 最先处理：搜索框聚焦时也能用，清空搜索并把键盘收回列表 */
-        if (cui_key_pressed(ui, CUI_KEY_ESCAPE) && (a->query[0] || a->selected >= 0)) {
+        /* Esc 最先处理：搜索框聚焦时也能用；先清搜索，再清标签，键盘收回列表 */
+        if (cui_key_pressed(ui, CUI_KEY_ESCAPE) &&
+            (a->query[0] || a->tag_filter[0] || a->selected >= 0)) {
             bool had_query = a->query[0] != 0;
-            a->query[0] = 0;
+            if (had_query) a->query[0] = 0;
+            else if (a->tag_filter[0]) a->tag_filter[0] = 0;
             a->selected = -1;
             nav = true;
             if (had_query) cui_focus_id(ui, 0);
@@ -285,6 +290,28 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_top = 6, .pad_bottom = 10) {
             cui_search(ui, "search", a->query, sizeof a->query,
                        .placeholder = "搜索便签…", .size = CUI_SIZE_SM);
+        }
+
+        /* 标签筛选：正文里的 #tag，与搜索叠加；与归档分类不是一回事（归档 = 收起来） */
+        if (!a->show_archive && a->tag_count) {
+            cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_bottom = 10) {
+                cui_row(ui, .width = CUI_FILL, .gap = 6, .wrap = true) {
+                    bool all = a->tag_filter[0] == 0;
+                    if (cui_chip(ui, "全部", &all) && all) {
+                        a->tag_filter[0] = 0;
+                        a->selected = -1;
+                    }
+                    for (int t = 0; t < a->tag_count; t++) {
+                        bool on = strcmp(a->tag_filter, a->tags[t]) == 0;
+                        char label[TP_TAG_LEN + 2];
+                        snprintf(label, sizeof label, "#%s", a->tags[t]);
+                        if (cui_chip(ui, label, &on)) {
+                            snprintf(a->tag_filter, sizeof a->tag_filter, "%s", on ? a->tags[t] : "");
+                            a->selected = -1;
+                        }
+                    }
+                }
+            }
         }
 
         /* 归档视图：按分类筛选（分类 = notes\archive\ 下的子目录） */
@@ -435,6 +462,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
             if (cui_button(ui, arc_label, .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
                 a->show_archive = !a->show_archive;
                 a->cat_filter = TP_CAT_ALL;
+                a->tag_filter[0] = 0;        /* 标签 chips 属于主视图，切视图时一并清掉 */
                 a->ctx_index = -1;
                 a->selected = -1;
                 a->need_reload = false;
