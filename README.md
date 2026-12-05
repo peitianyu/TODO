@@ -47,6 +47,7 @@ todo/
 | 文件 | 内容 |
 |---|---|
 | [`doc/features.md`](doc/features.md) | **功能清单 + 需求池**（需求主档，增删改先改这里） |
+| [`doc/architecture.md`](doc/architecture.md) | **代码架构**：分层、进程模型、状态与数据模型、关键数据流、可演进切口 |
 | [`doc/build.md`](doc/build.md) | 构建、验证脚本、数据目录、对 CUI 的本地修改 |
 | [`third_party/cui/VENDOR.md`](third_party/cui/VENDOR.md) | 内嵌 CUI 的版本、保留范围、本地补丁、升级步骤 |
 | [`doc/archive/`](doc/archive/) | 初版设计（Todo+ 能力对齐）、v2 设计、任务拆分、CUI 最小模板说明 |

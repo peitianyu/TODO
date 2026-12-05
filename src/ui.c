@@ -42,7 +42,7 @@ static bool color_swatch(cui_ctx *ui, int c, bool active) {
     return clicked;
 }
 
-static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool *delete_hit) {
+static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected, bool *delete_hit) {
     tp_note *n = &a->items[i];
     const cui_color *pal = tp_palette();
 
@@ -54,7 +54,8 @@ static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool *delete_
     {
         cui_box(ui, .bg = hovered ? pal[n->color] : CUI_COLOR_SURFACE,
                 .radius = 14, .pad = 12, .gap = 6, .width = CUI_FILL, .height = CUI_FILL,
-                .border = 1, .border_color = CUI_COLOR_BORDER_SUBTLE) {
+                .border = selected ? 2 : 1,
+                .border_color = selected ? INK : CUI_COLOR_BORDER_SUBTLE) {
             char date[32];
             tp_format_date(n->mtime, date, sizeof date);
             cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER, .height = CUI_PX(24)) {
@@ -209,13 +210,60 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         tp_store_reload(a);
     }
 
-    if (!cui_wants_keyboard(ui)) {
-        if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_N)) new_note_window(a);
-        else if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_F))
-            cui_focus_id(ui, cui_make_id(ui, "search"));
-    }
+    /* 可见（匹配搜索）的便签下标：键盘导航和绘制共用一份，数组顺序即上下键顺序 */
+    int vis[TP_MAX_NOTES];
+    int vn = 0;
+    for (int i = 0; i < a->count; i++)
+        if (tp_note_matches(&a->items[i], a->query)) vis[vn++] = i;
+
+    /* Enter / Del 只认按下的那一帧，按住不放不会连开窗口 */
+    static bool enter_down, del_down;
+    bool enter_edge = cui_key_down(ui, CUI_KEY_ENTER) && !enter_down;
+    bool del_edge = cui_key_down(ui, CUI_KEY_DELETE) && !del_down;
+    enter_down = cui_key_down(ui, CUI_KEY_ENTER);
+    del_down = cui_key_down(ui, CUI_KEY_DELETE);
 
     int open_index = -1;
+    bool nav = false;
+
+    if (!a->confirm_delete && !a->arc_new_open) {
+        /* Esc 最先处理：搜索框聚焦时也能用，清空搜索并把键盘收回列表 */
+        if (cui_key_pressed(ui, CUI_KEY_ESCAPE) && (a->query[0] || a->selected >= 0)) {
+            bool had_query = a->query[0] != 0;
+            a->query[0] = 0;
+            a->selected = -1;
+            nav = true;
+            if (had_query) cui_focus_id(ui, 0);
+        } else if (!cui_wants_keyboard(ui)) {
+            if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_N)) {
+                new_note_window(a);
+            } else if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_F)) {
+                cui_focus_id(ui, cui_make_id(ui, "search"));
+            } else {
+                int pos = -1;
+                for (int k = 0; k < vn; k++)
+                    if (vis[k] == a->selected) { pos = k; break; }
+                if (cui_key_pressed(ui, CUI_KEY_DOWN)) {
+                    if (vn) {
+                        pos = pos < 0 ? 0 : (pos + 1 < vn ? pos + 1 : pos);
+                        a->selected = vis[pos];
+                        nav = true;
+                    }
+                } else if (cui_key_pressed(ui, CUI_KEY_UP)) {
+                    if (vn) {
+                        pos = pos < 0 ? vn - 1 : (pos > 0 ? pos - 1 : 0);
+                        a->selected = vis[pos];
+                        nav = true;
+                    }
+                } else if (enter_edge && pos >= 0) {
+                    open_index = vis[pos];
+                } else if (del_edge && pos >= 0) {
+                    a->pending_delete = vis[pos];
+                    a->confirm_delete = true;
+                }
+            }
+        }
+    }
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
         cui_title_bar(ui, "list-title", .icon = CUI_ICON_NOTEBOOK_PEN, .title = "便签",
@@ -260,16 +308,22 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         }
 
         int shown = 0;
+        cui_id sel_row = 0;
         cui_vec2 mp = cui_mouse_pos(ui);
         cui_scroll(ui, .id = "notes", .height = CUI_FILL, .pad = 14, .gap = 10) {
-            for (int i = 0; i < a->count; i++) {
-                if (!tp_note_matches(&a->items[i], a->query)) continue;
+            for (int k = 0; k < vn; k++) {
+                int i = vis[k];
                 shown++;
 
                 bool hovered = a->force_hover == i || point_in_pad(a->card_rect[i], mp, 3);
+                bool selected = i == a->selected;
                 bool del = false;
                 cui_push_id_int(ui, i);
-                if (draw_card(ui, a, i, hovered, &del)) open_index = i;
+                if (selected) sel_row = cui_make_id(ui, "note-card");
+                if (draw_card(ui, a, i, hovered, selected, &del)) {
+                    open_index = i;
+                    a->selected = i;
+                }
                 /* 右键落在哪张卡片上，就只为那一张弹菜单（不会两下拉同时出现） */
                 bool rdown = cui_mouse_down(ui, CUI_MOUSE_RIGHT);
                 if ((hovered || cui_last_hovered(ui)) && rdown) a->ctx_index = i;
@@ -334,6 +388,8 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                                 .description = a->show_archive ? "右键便签→归档到某个分类，就能在这里找到。"
                                                 : a->count ? "换个关键词试试。" : "点右上角 + 新建一条。");
         }
+        /* 键盘移动后把选中卡片滚进视野（按上一帧布局只滚最小距离） */
+        if (nav && sel_row) cui_scroll_reveal(ui, "notes", sel_row);
 
         /* 菜单里选的动作留到循环走完再做：重新排序 / 搬文件都不会发生在遍历中途 */
         if (a->act_kind != TP_ACT_NONE) {

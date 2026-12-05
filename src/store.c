@@ -467,7 +467,15 @@ void tp_store_reload(tp_app *a) {
     }
 
     qsort(a->items, (size_t)a->count, sizeof(tp_note), cmp_note);
-    if (a->selected >= a->count) a->selected = a->count - 1;
+    /* 选中项按文件名跟随：重排（置顶 / 外部改动）后仍指向同一条便签，文件没了就取消选中 */
+    if (a->selected >= 0) {
+        char keep[96] = "";
+        if (a->selected < a->count) snprintf(keep, sizeof keep, "%s", a->items[a->selected].name);
+        int idx = -1;
+        for (int i = 0; keep[0] && i < a->count; i++)
+            if (strcmp(a->items[i].name, keep) == 0) { idx = i; break; }
+        a->selected = idx;
+    }
 }
 
 static bool ensure_dir(const char *p) {
