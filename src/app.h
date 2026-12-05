@@ -1,0 +1,140 @@
+/* Todo+ 便签版：共享类型与接口。 */
+#ifndef TP_APP_H
+#define TP_APP_H
+
+#include <cui/cui.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define TP_MAX_NOTES 512
+#define TP_BODY_CAP  (512 * 1024)
+#define TP_PATH_CAP  512
+#define TP_TITLE_CAP 160
+#define TP_PREV_CAP  256
+#define TP_FRONT_CAP 1024
+#define TP_CAT_MAX   12
+#define TP_CAT_LEN   64
+
+/* 归档筛选：-1 全部，-2 未分类，0..cat_count-1 对应 cats[i] */
+#define TP_CAT_ALL    (-1)
+#define TP_CAT_NONE   (-2)
+/* 右键菜单选的动作（延后到列表循环结束后执行） */
+enum { TP_ACT_NONE = 0, TP_ACT_PIN, TP_ACT_ARCHIVE, TP_ACT_UNARCHIVE, TP_ACT_DELETE };
+enum { TP_YELLOW = 0, TP_GREEN, TP_PINK, TP_PURPLE, TP_BLUE, TP_GRAY, TP_COLOR_COUNT };
+
+typedef struct {
+    char path[TP_PATH_CAP];
+    char name[96];
+    char title[TP_TITLE_CAP];
+    char preview[TP_PREV_CAP];
+    char cat[TP_CAT_LEN];             /* 归档分类（空 = 未分类） */
+    int  open_tasks;
+    int  done_tasks;
+    long long mtime;
+    int  color;
+    bool pinned;                      /* 列表置顶：只是排序，排到最前 */
+    bool ontop;                       /* 窗口钉住：便签窗口总在最上层 */
+} tp_note;
+
+typedef struct {
+    char root[TP_PATH_CAP];
+    char notes[TP_PATH_CAP];
+    char trash[TP_PATH_CAP];
+    char archive[TP_PATH_CAP];
+    bool show_archive;                /* 列表当前显示的是归档目录 */
+    char cats[TP_CAT_MAX][TP_CAT_LEN]; /* 归档分类（UTF-8，给界面用） */
+    char cat_dir[TP_CAT_MAX][TP_CAT_LEN]; /* 同名目录的真实名字（Windows 是 ANSI） */
+    int  cat_count;
+    int  cat_filter;                  /* TP_CAT_ALL / TP_CAT_NONE / 分类下标 */
+    int  ctx_index;                   /* 右键菜单作用的便签下标（-1 无） */
+    int  act_kind;                    /* 菜单选的动作，循环结束后再执行 */
+    int  act_index;                   /* 动作作用的便签下标 */
+    char act_cat[TP_CAT_LEN];          /* 归档目标分类 */
+    bool need_reload;                 /* 本帧改过筛选，帧末重读目录 */
+    char arc_target_name[96];         /* 正在归档的便签名（空 = 无） */
+    bool arc_new_open;                /* “新建分类”对话框 */
+    char arc_new[TP_CAT_LEN];
+
+    tp_note items[TP_MAX_NOTES];
+    int count;
+
+    char query[96];
+    int selected;
+
+    bool editor_open;
+    bool editor_was_open;
+    int  editor_index;
+    char editor_name[96];
+    char front[TP_FRONT_CAP];
+    char body[TP_BODY_CAP];
+    bool dirty;
+    double dirty_at;
+    bool save_failed;
+    bool focus_editor;                /* 下一帧把焦点交给正文编辑器 */
+    bool ontop;                       /* 便签窗口钉住（存到 front matter 的 ontop） */
+
+    bool confirm_delete;
+    int  pending_delete;
+    int  force_hover;                 /* 截图/测试用：强制悬停某张卡片 */
+    cui_rect card_rect[TP_MAX_NOTES]; /* 上一帧卡片矩形，用于悬停判定 */
+} tp_app;
+
+/* ---- store.c ---- */
+bool tp_store_init(tp_app *a);
+void tp_store_reload(tp_app *a);
+bool tp_load_body(tp_app *a, int index);
+bool tp_open_single(tp_app *a, const char *path);
+bool tp_new_note_near(const char *note_path, char *out, size_t cap);
+bool tp_save_body(tp_app *a);
+bool tp_create_note(tp_app *a, char *out, size_t cap);
+int  tp_find_note(tp_app *a, const char *name);
+bool tp_delete_note(tp_app *a, int index);
+/* 归档到 notes/archive/<cat>（cat 为空=未分类，目录不存在就建） */
+bool tp_archive_note(tp_app *a, int index, const char *cat);
+bool tp_unarchive_note(tp_app *a, int index);
+int  tp_count_archived(tp_app *a);
+int  tp_count_category(tp_app *a, const char *cat);
+void tp_scan_categories(tp_app *a);
+bool tp_set_color(tp_app *a, int index, int color);
+/* 列表置顶（排序）与便签窗口钉住（窗口置顶）是两个独立开关 */
+bool tp_set_pinned(tp_app *a, int index, bool pinned);
+bool tp_set_ontop(tp_app *a, int index, bool ontop);
+bool tp_toggle_box_line(char *buf, int line_no, int *caret);
+bool tp_add_task_after(char *buf, size_t cap, int line_no, int *caret);
+int  tp_title_line(const char *body);
+bool tp_toggle_done_line(char *buf, int line_no);
+bool tp_toggle_cancelled_line(char *buf, int line_no);
+bool tp_toggle_started_line(char *buf, int line_no);
+int  tp_archive_done(char *buf, size_t cap);
+bool tp_started_elapsed(const char *body, char *out, size_t cap);
+/* Markdown 编辑：选区两侧插入包裹标记 / 给选中行加（去）前缀，*caret 返回新光标偏移 */
+bool tp_wrap_selection(char *buf, size_t cap, int cursor, int anchor, const char *open, const char *close,
+                       int *caret);
+bool tp_toggle_line_prefix(char *buf, size_t cap, int cursor, int anchor, const char *prefix, int *caret);
+/* 在 pos 处插入文本，*caret 返回插入后的光标偏移 */
+bool tp_insert_text(char *buf, size_t cap, int pos, const char *text, int *caret);
+/* 便签图片：生成 assets/ 下的唯一路径（rel 给 Markdown 用，abs 给文件用） */
+bool tp_asset_path(tp_app *a, char *rel, size_t relcap, char *abs, size_t abscap);
+#ifdef _WIN32
+bool tp_clipboard_has_image(void);
+bool tp_clipboard_has_text(void);
+#endif
+/* 把剪贴板里的位图存成 PNG */
+bool tp_save_clipboard_image(const char *path);
+
+const cui_color *tp_palette(void);
+const char *tp_color_name(int c);
+bool tp_note_matches(const tp_note *n, const char *q);
+void tp_format_date(long long mtime, char *out, size_t cap);
+
+/* ---- ui.c ---- */
+void tp_ui_list(cui_ctx *ui, tp_app *a);
+void tp_ui_note(cui_ctx *ui, tp_app *a);
+void tp_open_note_window(tp_app *a, int index);
+void tp_spawn_note_path(const char *path);
+void tp_close_window(void);
+void tp_set_topmost(bool on);
+void tp_focus_list_window(void);
+void tp_ui_request_caret(int line, int col);
+
+#endif

@@ -1,0 +1,14 @@
+# 换行：默认交给 git 判断；脚本按各自平台的惯例存储
+* text=auto
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.md text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+
+# 二进制
+*.ico binary
+*.ttf binary
+*.a binary
+*.exe binary
+*.png binary

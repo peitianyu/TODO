@@ -1,0 +1,11 @@
+# 构建产物 / 运行产物（都能用 build-win.ps1 重新生成）
+build/
+bin/
+lib/libcui.a
+out/
+tp-test-tmp/
+*.log
+
+# 截图（doc 里的例外）
+*.png
+!doc/**/*.png

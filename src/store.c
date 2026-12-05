@@ -1,0 +1,1326 @@
+/* 便签文件层：扫描 notes 目录下的 .md，解析 front matter 与正文，原子保存。
+ *
+ * 文件格式：
+ *   ---
+ *   color: yellow
+ *   ---
+ *
+ *   ☐ 一条任务
+ *   普通文字
+ */
+#include "app.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+static const cui_color k_palette[TP_COLOR_COUNT] = {
+    { 254, 243, 199, 255 }, /* yellow */
+    { 220, 252, 231, 255 }, /* green  */
+    { 252, 231, 243, 255 }, /* pink   */
+    { 237, 233, 254, 255 }, /* purple */
+    { 219, 234, 254, 255 }, /* blue   */
+    { 229, 231, 235, 255 }, /* gray   */
+};
+
+static const char *k_color_names[TP_COLOR_COUNT] = {
+    "yellow", "green", "pink", "purple", "blue", "gray",
+};
+
+const cui_color *tp_palette(void) { return k_palette; }
+
+const char *tp_color_name(int c) {
+    if (c < 0 || c >= TP_COLOR_COUNT) return k_color_names[TP_YELLOW];
+    return k_color_names[c];
+}
+
+/* ---- 行工具 ---- */
+
+static const char *line_next(const char *p) {
+    const char *e = strchr(p, '\n');
+    return e ? e + 1 : p + strlen(p);
+}
+
+static size_t line_len(const char *p) {
+    const char *e = strchr(p, '\n');
+    size_t n = e ? (size_t)(e - p) : strlen(p);
+    if (n && p[n - 1] == '\r') n--;
+    return n;
+}
+
+/* 返回正文起点；front_len 是 front matter 的字节数（0 表示没有）。 */
+static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned, bool *ontop,
+                          size_t *front_len) {
+    *color = TP_YELLOW;
+    if (pinned) *pinned = false;
+    if (ontop) *ontop = false;
+    *front_len = 0;
+
+    size_t bom = 0;
+    if (len >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB &&
+        (unsigned char)buf[2] == 0xBF) {
+        bom = 3;
+        buf += 3;
+        len -= 3;
+    }
+    if (len < 4) return bom;
+    if (line_len(buf) != 3 || strncmp(buf, "---", 3) != 0) return bom;
+
+    const char *end = buf + len;
+    const char *p = line_next(buf);
+    while (p < end) {
+        size_t n = line_len(p);
+        if (n == 3 && strncmp(p, "---", 3) == 0) {
+            const char *after = line_next(p);
+            *front_len = bom + (size_t)(after - buf);
+            return *front_len;
+        }
+        if (n > 6 && strncmp(p, "color:", 6) == 0) {
+            const char *v = p + 6;
+            size_t vl = n - 6;
+            while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
+            char tmp[32];
+            size_t c = vl < sizeof tmp - 1 ? vl : sizeof tmp - 1;
+            memcpy(tmp, v, c);
+            tmp[c] = 0;
+            for (int i = 0; i < TP_COLOR_COUNT; i++)
+                if (strcmp(tmp, k_color_names[i]) == 0) *color = i;
+        }
+        if (pinned && n > 7 && strncmp(p, "pinned:", 7) == 0) {
+            const char *v = p + 7;
+            size_t vl = n - 7;
+            while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
+            if (vl >= 4 && (strncmp(v, "true", 4) == 0 || strncmp(v, "yes", 3) == 0 || v[0] == '1'))
+                *pinned = true;
+        }
+        if (ontop && n > 6 && strncmp(p, "ontop:", 6) == 0) {
+            const char *v = p + 6;
+            size_t vl = n - 6;
+            while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
+            if (vl >= 4 && (strncmp(v, "true", 4) == 0 || strncmp(v, "yes", 3) == 0 || v[0] == '1'))
+                *ontop = true;
+        }
+        p = line_next(p);
+    }
+    return bom;
+}
+
+static const char *skip_marker(const char *p, size_t len, size_t *out_len) {
+    size_t i = 0;
+    while (i < len && (p[i] == ' ' || p[i] == '\t')) i++;
+    if (i + 5 <= len && (memcmp(p + i, "- [ ]", 5) == 0 || memcmp(p + i, "- [x]", 5) == 0)) {
+        i += 5;
+    } else if (i + 3 <= len && (memcmp(p + i, "\xE2\x98\x90", 3) == 0 ||
+                                memcmp(p + i, "\xE2\x98\x91", 3) == 0 ||
+                                memcmp(p + i, "\xE2\x9C\x98", 3) == 0)) {
+        i += 3;
+    } else if (i + 3 <= len && (memcmp(p + i, "\xE2\x80\xA2", 3) == 0 ||
+                                memcmp(p + i, "\xE2\x80\xA3", 3) == 0)) {
+        i += 3;
+    } else {
+        while (i < len && (p[i] == '-' || p[i] == '*' || p[i] == '#')) i++;
+    }
+    while (i < len && (p[i] == ' ' || p[i] == '\t')) i++;
+    *out_len = len - i;
+    return p + i;
+}
+
+/* 拷贝并去掉尾部空白，不把 UTF-8 字符切成两半。 */
+static void copy_trim(char *dst, size_t cap, const char *src, size_t len) {
+    while (len && (src[len - 1] == ' ' || src[len - 1] == '\t' || src[len - 1] == '\r')) len--;
+    if (len >= cap) {
+        len = cap - 1;
+        while (len && ((unsigned char)src[len] & 0xC0) == 0x80) len--;
+    }
+    memcpy(dst, src, len);
+    dst[len] = 0;
+}
+
+static void strip_trailing_meta(char *s) {
+    for (;;) {
+        size_t n = strlen(s);
+        while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) s[--n] = 0;
+        if (n < 2 || s[n - 1] != ')') return;
+        char *open = strrchr(s, '(');
+        if (!open) return;
+        char *at = open;
+        while (at > s && at[-1] != ' ' && at[-1] != '\t') at--;
+        bool meta = !strncmp(at, "@started(", 9) || !strncmp(at, "@done(", 6) ||
+                    !strncmp(at, "@cancelled(", 11) || !strncmp(at, "@est(", 5);
+        if (!meta) return;
+        *at = 0;
+    }
+}
+
+static void analyse_body(const char *body, size_t len, tp_note *n) {
+    n->title[0] = 0;
+    n->preview[0] = 0;
+    n->open_tasks = 0;
+    n->done_tasks = 0;
+
+    const char *end = body + len;
+    const char *p = body;
+    int got_title = 0, got_preview = 0;
+
+    while (p < end) {
+        size_t ln = line_len(p);
+        size_t off = 0;
+        while (off < ln && (p[off] == ' ' || p[off] == '\t')) off++;
+        const char *q = p + off;
+        size_t ql = ln - off;
+
+        if (ql >= 3 && memcmp(q, "\xE2\x98\x90", 3) == 0) n->open_tasks++;
+        else if (ql >= 3 && memcmp(q, "\xE2\x98\x91", 3) == 0) n->done_tasks++;
+        else if (ql >= 5 && memcmp(q, "- [ ]", 5) == 0) n->open_tasks++;
+        else if (ql >= 5 && memcmp(q, "- [x]", 5) == 0) n->done_tasks++;
+
+        size_t sl = 0;
+        const char *s = skip_marker(p, ln, &sl);
+        if (sl) {
+            if (!got_title) {
+                copy_trim(n->title, sizeof n->title, s, sl);
+                strip_trailing_meta(n->title);
+                got_title = 1;
+            } else if (got_preview < 2) {
+                char tmp[96];
+                copy_trim(tmp, sizeof tmp, s, sl);
+                strip_trailing_meta(tmp);
+                size_t used = strlen(n->preview);
+                if (used + 1 < sizeof n->preview)
+                    snprintf(n->preview + used, sizeof n->preview - used, "%s%s",
+                             used ? "  \xC2\xB7  " : "", tmp);
+                got_preview++;
+            }
+        }
+        p = line_next(p);
+    }
+}
+
+static char *read_file(const char *path, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return NULL; }
+    rewind(f);
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[rd] = 0;
+    if (out_len) *out_len = rd;
+    return buf;
+}
+
+static void front_apply_color(char *front, size_t cap, const char *color) {
+    if (!front[0]) {
+        snprintf(front, cap, "---\ncolor: %s\n---\n", color);
+        return;
+    }
+    char out[TP_FRONT_CAP];
+    size_t o = 0;
+    bool replaced = false;
+    const char *p = front;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p + 1) : strlen(p);
+        size_t ln = len;
+        while (ln && (p[ln - 1] == '\n' || p[ln - 1] == '\r')) ln--;
+        if (!replaced && ln > 6 && strncmp(p, "color:", 6) == 0) {
+            int w = snprintf(out + o, sizeof out - o, "color: %s\n", color);
+            if (w > 0) o += (size_t)w;
+            replaced = true;
+        } else if (o + len < sizeof out) {
+            memcpy(out + o, p, len);
+            o += len;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    out[o] = 0;
+    if (!replaced) {
+        snprintf(front, cap, "---\ncolor: %s\n---\n", color);
+        return;
+    }
+    snprintf(front, cap, "%s", out);
+}
+
+static bool write_note_file(const char *path, const char *front, const char *body) {
+    char tmp[TP_PATH_CAP + 8];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+
+    size_t fl = strlen(front), bl = strlen(body);
+    bool ok = fwrite(front, 1, fl, f) == fl && fwrite(body, 1, bl, f) == bl;
+    if (fflush(f) != 0) ok = false;
+    fclose(f);
+
+    if (!ok) { remove(tmp); return false; }
+#ifdef _WIN32
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        remove(tmp);
+        return false;
+    }
+#else
+    if (rename(tmp, path) != 0) { remove(tmp); return false; }
+#endif
+    return true;
+}
+
+static void read_meta(const char *path, tp_note *n) {
+    size_t len = 0;
+    char *buf = read_file(path, &len);
+    if (!buf) return;
+    size_t fl = 0;
+    int color = TP_YELLOW;
+    bool pinned = false, ontop = false;
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &fl);
+    n->color = color;
+    n->pinned = pinned;
+    n->ontop = ontop;
+    analyse_body(buf + body_off, len - body_off, n);
+    free(buf);
+}
+
+static int cmp_note(const void *pa, const void *pb) {
+    const tp_note *x = pa, *y = pb;
+    if (x->pinned != y->pinned) return x->pinned ? -1 : 1;   /* 置顶的排前面 */
+    if (x->mtime < y->mtime) return 1;
+    if (x->mtime > y->mtime) return -1;
+    return strcmp(y->name, x->name);
+}
+
+static void local_time(time_t t, struct tm *out) {
+    struct tm *tmp = localtime(&t);
+    if (tmp) *out = *tmp;
+    else memset(out, 0, sizeof *out);
+}
+
+#ifdef _WIN32
+static bool file_mtime(const char *path, long long *out) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &d)) return false;
+    if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
+    ULARGE_INTEGER u;
+    u.LowPart = d.ftLastWriteTime.dwLowDateTime;
+    u.HighPart = d.ftLastWriteTime.dwHighDateTime;
+    if (out) *out = (long long)(u.QuadPart / 10000000ULL) - 11644473600LL;
+    return true;
+}
+#else
+static bool file_mtime(const char *path, long long *out) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    if (out) *out = (long long)st.st_mtime;
+    return true;
+}
+#endif
+
+static void add_note_file_at(tp_app *a, const char *dir, const char *cat, const char *name) {
+    size_t nl = strlen(name);
+    if (nl < 4 || strcmp(name + nl - 3, ".md") != 0) return;
+    if (a->count >= TP_MAX_NOTES) return;
+
+    tp_note *n = &a->items[a->count];
+    memset(n, 0, sizeof *n);
+    snprintf(n->name, sizeof n->name, "%.95s", name);
+    snprintf(n->path, sizeof n->path, "%.400s/%.95s", dir, name);
+    snprintf(n->cat, sizeof n->cat, "%.63s", cat ? cat : "");
+
+    long long mt = 0;
+    if (!file_mtime(n->path, &mt)) return;
+    n->mtime = mt;
+    read_meta(n->path, n);
+    a->count++;
+}
+
+/* 一个目录里的 .md（不看子目录）；cat 写进每条的归档分类 */
+static void scan_flat(tp_app *a, const char *dir, const char *cat) {
+#ifdef _WIN32
+    char pat[TP_PATH_CAP];
+    snprintf(pat, sizeof pat, "%.400s/*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            add_note_file_at(a, dir, cat, fd.cFileName);
+        } while (a->count < TP_MAX_NOTES && FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL && a->count < TP_MAX_NOTES) {
+            if (e->d_name[0] == '.') continue;
+            add_note_file_at(a, dir, cat, e->d_name);
+        }
+        closedir(d);
+    }
+#endif
+}
+
+/* 目录名是系统 ANSI（Windows 上是 GBK 之类），CUI 只认 UTF-8：两边各存一份。
+ * 读目录时把 ANSI 转 UTF-8 给界面，落盘时再转回 ANSI。 */
+static void name_to_utf8(const char *in, char *out, size_t cap) {
+#ifdef _WIN32
+    wchar_t w[256];
+    if (MultiByteToWideChar(CP_ACP, 0, in, -1, w, 256) > 0 &&
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0) return;
+#endif
+    size_t n = strlen(in);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, in, n);
+    out[n] = 0;
+}
+
+static void name_from_utf8(const char *in, char *out, size_t cap) {
+#ifdef _WIN32
+    wchar_t w[256];
+    if (MultiByteToWideChar(CP_UTF8, 0, in, -1, w, 256) > 0 &&
+        WideCharToMultiByte(CP_ACP, 0, w, -1, out, (int)cap, NULL, NULL) > 0) return;
+#endif
+    size_t n = strlen(in);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, in, n);
+    out[n] = 0;
+}
+
+/* 读目录里的子目录名 */
+static void scan_subdirs(tp_app *a) {
+    a->cat_count = 0;
+#ifdef _WIN32
+    char pat[TP_PATH_CAP];
+    snprintf(pat, sizeof pat, "%.400s/*", a->archive);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (fd.cFileName[0] == '.' || a->cat_count >= TP_CAT_MAX) continue;
+            snprintf(a->cat_dir[a->cat_count], TP_CAT_LEN, "%.63s", fd.cFileName);
+            name_to_utf8(fd.cFileName, a->cats[a->cat_count], TP_CAT_LEN);
+            a->cat_count++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(a->archive);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL && a->cat_count < TP_CAT_MAX) {
+            if (e->d_name[0] == '.') continue;
+            char p[TP_PATH_CAP];
+            snprintf(p, sizeof p, "%.400s/%.63s", a->archive, e->d_name);
+            struct stat st;
+            if (stat(p, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            snprintf(a->cat_dir[a->cat_count], TP_CAT_LEN, "%.63s", e->d_name);
+            name_to_utf8(e->d_name, a->cats[a->cat_count], TP_CAT_LEN);
+            a->cat_count++;
+        }
+        closedir(d);
+    }
+#endif
+    /* 冒泡排序（分类不多），两个数组一起动 */
+    for (int i = 1; i < a->cat_count; i++)
+        for (int j = i; j > 0 && strcmp(a->cats[j - 1], a->cats[j]) > 0; j--) {
+            char t[TP_CAT_LEN];
+            memcpy(t, a->cats[j - 1], TP_CAT_LEN);
+            memcpy(a->cats[j - 1], a->cats[j], TP_CAT_LEN);
+            memcpy(a->cats[j], t, TP_CAT_LEN);
+            memcpy(t, a->cat_dir[j - 1], TP_CAT_LEN);
+            memcpy(a->cat_dir[j - 1], a->cat_dir[j], TP_CAT_LEN);
+            memcpy(a->cat_dir[j], t, TP_CAT_LEN);
+        }
+}
+
+void tp_scan_categories(tp_app *a) { scan_subdirs(a); }
+
+void tp_store_reload(tp_app *a) {
+    a->count = 0;
+    scan_subdirs(a);
+    if (!a->show_archive) {
+        scan_flat(a, a->notes, "");
+    } else {
+        if (a->cat_filter == TP_CAT_ALL || a->cat_filter == TP_CAT_NONE)
+            scan_flat(a, a->archive, "");        /* 未分类的归档 */
+        for (int c = 0; c < a->cat_count; c++) {
+            if (a->cat_filter != TP_CAT_ALL && a->cat_filter != c) continue;
+            char dir[TP_PATH_CAP];
+            snprintf(dir, sizeof dir, "%.400s/%s", a->archive, a->cat_dir[c]);
+            scan_flat(a, dir, a->cats[c]);
+        }
+        if (a->cat_filter >= a->cat_count) a->cat_filter = TP_CAT_ALL;
+    }
+
+    qsort(a->items, (size_t)a->count, sizeof(tp_note), cmp_note);
+    if (a->selected >= a->count) a->selected = a->count - 1;
+}
+
+static bool ensure_dir(const char *p) {
+#ifdef _WIN32
+    CreateDirectoryA(p, NULL);
+    DWORD attr = GetFileAttributesA(p);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    mkdir(p, 0755);
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+/* 执行文件所在目录（默认把便签就存在这里）。 */
+static bool exe_dir(char *out, size_t cap) {
+#ifdef _WIN32
+    char buf[MAX_PATH];
+    DWORD n = GetModuleFileNameA(NULL, buf, sizeof buf);
+    if (!n || n >= sizeof buf) return false;
+    snprintf(out, cap, "%s", buf);
+#else
+    char buf[1024];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n <= 0) return false;
+    buf[n] = 0;
+    snprintf(out, cap, "%s", buf);
+#endif
+    char *s1 = strrchr(out, '/');
+    char *s2 = strrchr(out, '\\');
+    char *slash = s1 > s2 ? s1 : s2;
+    if (!slash || slash == out + 2) return false;   /* 根目录不考虑 */
+    *slash = 0;
+    return true;
+}
+
+bool tp_store_init(tp_app *a) {
+    memset(a, 0, sizeof *a);
+    a->selected = -1;
+    a->editor_index = -1;
+    a->cat_filter = TP_CAT_ALL;
+    a->ctx_index = -1;
+    a->act_kind = TP_ACT_NONE;
+    a->arc_target_name[0] = 0;
+
+    const char *env = getenv("TODOPLUS_DIR");
+    if (env && env[0]) {
+        snprintf(a->root, sizeof a->root, "%s", env);
+    } else if (!exe_dir(a->root, sizeof a->root)) {
+        const char *home = getenv("HOME");
+        if (!home || !home[0]) home = getenv("USERPROFILE");
+        if (!home || !home[0]) return false;
+        snprintf(a->root, sizeof a->root, "%s/TodoPlus", home);
+    }
+    /* 便签放在 root 下的 notes/（默认 root 就是执行文件所在目录） */
+    snprintf(a->notes, sizeof a->notes, "%.480s/notes", a->root);
+    snprintf(a->trash, sizeof a->trash, "%.480s/trash", a->root);
+    snprintf(a->archive, sizeof a->archive, "%.480s/archive", a->notes);
+
+    if (!ensure_dir(a->root) || !ensure_dir(a->notes) || !ensure_dir(a->trash) ||
+        !ensure_dir(a->archive)) return false;
+
+    tp_store_reload(a);
+    return true;
+}
+
+bool tp_new_note_near(const char *note_path, char *out, size_t cap) {
+    char dir[TP_PATH_CAP];
+    snprintf(dir, sizeof dir, "%s", note_path);
+    char *s1 = strrchr(dir, '/');
+    char *s2 = strrchr(dir, '\\');
+    char *slash = s1 > s2 ? s1 : s2;
+    if (!slash) return false;
+    *slash = 0;
+
+    time_t t = time(NULL);
+    struct tm tmv;
+    local_time(t, &tmv);
+    char stamp[32];
+    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+
+    char name[96];
+    snprintf(name, sizeof name, "%s.md", stamp);
+    char path[TP_PATH_CAP];
+    snprintf(path, sizeof path, "%.400s/%.95s", dir, name);
+    for (int i = 2; i < 100; i++) {
+        long long mt = 0;
+        if (!file_mtime(path, &mt)) break;
+        snprintf(name, sizeof name, "%s-%d.md", stamp, i);
+        snprintf(path, sizeof path, "%.400s/%.95s", dir, name);
+    }
+    if (!write_note_file(path, "---\ncolor: yellow\n---\n", "")) return false;
+    snprintf(out, cap, "%s", path);
+    return true;
+}
+
+bool tp_open_single(tp_app *a, const char *path) {
+    if (!path || !path[0]) return false;
+    memset(a, 0, sizeof *a);
+    a->selected = 0;
+    a->editor_index = 0;
+    a->force_hover = -1;
+    a->cat_filter = TP_CAT_ALL;
+    a->ctx_index = -1;
+    a->act_kind = TP_ACT_NONE;
+    a->arc_target_name[0] = 0;
+
+    tp_note *n = &a->items[0];
+    const char *slash = strrchr(path, '/');
+    const char *bslash = strrchr(path, '\\');
+    const char *base = slash > bslash ? slash : bslash;
+    base = base ? base + 1 : path;
+    snprintf(n->name, sizeof n->name, "%.95s", base);
+    snprintf(n->path, sizeof n->path, "%s", path);
+    a->count = 1;
+
+    /* 记下便签目录（新建便签用）；root 与 trash 同步上 */
+    snprintf(a->notes, sizeof a->notes, "%s", path);
+    if (a->notes[0]) {
+        char *s1 = strrchr(a->notes, '/');
+        char *s2 = strrchr(a->notes, '\\');
+        char *slash = s1 > s2 ? s1 : s2;
+        if (slash) *slash = 0;
+    }
+    snprintf(a->root, sizeof a->root, "%s", a->notes);
+    if (a->root[0]) {
+        char *s1 = strrchr(a->root, '/');
+        char *s2 = strrchr(a->root, '\\');
+        char *slash = s1 > s2 ? s1 : s2;
+        if (slash) *slash = 0;
+    }
+    snprintf(a->trash, sizeof a->trash, "%.500s/trash", a->root);
+
+    long long mt = 0;
+    if (file_mtime(n->path, &mt)) n->mtime = mt;
+    read_meta(n->path, n);
+    if (!tp_load_body(a, 0)) return false;
+    a->editor_open = true;
+    return true;
+}
+
+int tp_find_note(tp_app *a, const char *name) {    for (int i = 0; i < a->count; i++)
+        if (strcmp(a->items[i].name, name) == 0) return i;
+    return -1;
+}
+
+bool tp_load_body(tp_app *a, int index) {
+    if (index < 0 || index >= a->count) return false;
+    tp_note *n = &a->items[index];
+
+    size_t len = 0;
+    char *buf = read_file(n->path, &len);
+    if (!buf) return false;
+
+    size_t fl = 0;
+    int color = n->color;
+    bool pinned = n->pinned, ontop = a->ontop;
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &fl);
+
+    if (fl > 0 && fl < sizeof a->front) {
+        memcpy(a->front, buf, fl);
+        a->front[fl] = 0;
+    } else {
+        a->front[0] = 0;
+        front_apply_color(a->front, sizeof a->front, tp_color_name(color));
+    }
+
+    size_t blen = len - body_off;
+    if (blen >= sizeof a->body) blen = sizeof a->body - 1;
+    memcpy(a->body, buf + body_off, blen);
+    a->body[blen] = 0;
+    free(buf);
+
+    n->color = color;
+    n->pinned = pinned;
+    n->ontop = ontop;
+    a->ontop = ontop;
+    a->editor_index = index;
+    snprintf(a->editor_name, sizeof a->editor_name, "%s", n->name);
+    a->dirty = false;
+    a->save_failed = false;
+    return true;
+}
+
+bool tp_save_body(tp_app *a) {
+    if (a->editor_index < 0 || a->editor_index >= a->count) return false;
+    tp_note *n = &a->items[a->editor_index];
+
+    front_apply_color(a->front, sizeof a->front, tp_color_name(n->color));
+    if (!write_note_file(n->path, a->front, a->body)) {
+        a->save_failed = true;
+        return false;
+    }
+
+    long long mt = 0;
+    if (file_mtime(n->path, &mt)) n->mtime = mt;
+    read_meta(n->path, n);
+    a->dirty = false;
+    a->save_failed = false;
+    return true;
+}
+
+/* 在 notes 目录里新建一条空便签；成功时把完整路径写入 out，不在本窗口打开。 */
+bool tp_create_note(tp_app *a, char *out, size_t cap) {
+    time_t t = time(NULL);
+    struct tm tmv;
+    local_time(t, &tmv);
+    char stamp[32];
+    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+
+    char name[96];
+    snprintf(name, sizeof name, "%s.md", stamp);
+    char path[TP_PATH_CAP];
+    snprintf(path, sizeof path, "%.400s/%.95s", a->notes, name);
+
+    for (int i = 2; i < 100; i++) {
+        long long mt = 0;
+        if (!file_mtime(path, &mt)) break;
+        snprintf(name, sizeof name, "%s-%d.md", stamp, i);
+        snprintf(path, sizeof path, "%.400s/%.95s", a->notes, name);
+    }
+
+    if (!write_note_file(path, "---\ncolor: yellow\n---\n", "")) return false;
+
+    tp_store_reload(a);
+    if (out && cap) snprintf(out, cap, "%s", path);
+    return true;
+}
+
+bool tp_delete_note(tp_app *a, int index) {
+    if (index < 0 || index >= a->count) return false;
+
+    char src[TP_PATH_CAP], dst[TP_PATH_CAP], alt[TP_PATH_CAP];
+    snprintf(src, sizeof src, "%s", a->items[index].path);
+    snprintf(dst, sizeof dst, "%.400s/%.95s", a->trash, a->items[index].name);
+    snprintf(alt, sizeof alt, "%.470s.%lld", dst, (long long)time(NULL));
+
+    long long mt = 0;
+    const char *target = file_mtime(dst, &mt) ? alt : dst;
+    if (rename(src, target) != 0) return false;
+
+    if (a->editor_open && strcmp(a->items[index].name, a->editor_name) == 0)
+        a->editor_open = false;
+    a->dirty = false;
+    tp_store_reload(a);
+    return true;
+}
+
+/* 便签在 notes/ 与 notes/archive/ 之间搬动。 */
+static bool move_note(tp_app *a, int index, const char *to_dir) {
+    if (index < 0 || index >= a->count) return false;
+    char src[TP_PATH_CAP], dst[TP_PATH_CAP], alt[TP_PATH_CAP];
+    snprintf(src, sizeof src, "%s", a->items[index].path);
+    snprintf(dst, sizeof dst, "%.400s/%.95s", to_dir, a->items[index].name);
+    snprintf(alt, sizeof alt, "%.460s.%lld", dst, (long long)time(NULL));
+    if (strcmp(src, dst) == 0) return true;
+    long long mt = 0;
+    const char *target = file_mtime(dst, &mt) ? alt : dst;
+    if (rename(src, target) != 0) return false;
+    if (a->editor_open && strcmp(a->items[index].name, a->editor_name) == 0) a->editor_open = false;
+    a->dirty = false;
+    tp_store_reload(a);
+    return true;
+}
+
+bool tp_archive_note(tp_app *a, int index, const char *cat) {
+    char dir[TP_PATH_CAP];
+    if (cat && cat[0]) {
+        char nm[TP_CAT_LEN];
+        name_from_utf8(cat, nm, sizeof nm);   /* 目录名用系统编码，界面传的是 UTF-8 */
+        snprintf(dir, sizeof dir, "%.400s/%s", a->archive, nm);
+        ensure_dir(dir);                 /* 分类目录不存在就建 */
+    } else {
+        snprintf(dir, sizeof dir, "%s", a->archive);
+    }
+    return move_note(a, index, dir);
+}
+
+bool tp_unarchive_note(tp_app *a, int index) { return move_note(a, index, a->notes); }
+
+int tp_count_category(tp_app *a, const char *cat) {
+    char dir[TP_PATH_CAP];
+    if (cat && cat[0]) {
+        char nm[TP_CAT_LEN];
+        name_from_utf8(cat, nm, sizeof nm);
+        snprintf(dir, sizeof dir, "%.400s/%s", a->archive, nm);
+    } else {
+        snprintf(dir, sizeof dir, "%s", a->archive);
+    }
+    int n = 0;
+#ifdef _WIN32
+    char pat[TP_PATH_CAP];
+    snprintf(pat, sizeof pat, "%.400s/*.md", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) n++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            size_t nl = strlen(e->d_name);
+            if (nl > 3 && strcmp(e->d_name + nl - 3, ".md") == 0) n++;
+        }
+        closedir(d);
+    }
+#endif
+    return n;
+}
+
+int tp_count_archived(tp_app *a) {
+    int n = tp_count_category(a, "");        /* 未分类 */
+    for (int c = 0; c < a->cat_count; c++) n += tp_count_category(a, a->cats[c]);
+    return n;
+}
+
+bool tp_set_color(tp_app *a, int index, int color) {
+    if (index < 0 || index >= a->count) return false;
+    if (color < 0 || color >= TP_COLOR_COUNT) return false;
+
+    tp_note *n = &a->items[index];
+    n->color = color;
+
+    if (a->editor_open && index == a->editor_index) {
+        front_apply_color(a->front, sizeof a->front, tp_color_name(color));
+        return tp_save_body(a);
+    }
+
+    size_t len = 0;
+    char *buf = read_file(n->path, &len);
+    if (!buf) return false;
+
+    size_t fl = 0;
+    int old = 0;
+    size_t off = parse_front(buf, len, &old, NULL, NULL, &fl);
+
+    char front[TP_FRONT_CAP];
+    if (fl > 0 && fl < sizeof front) {
+        memcpy(front, buf, fl);
+        front[fl] = 0;
+    } else {
+        front[0] = 0;
+    }
+    front_apply_color(front, sizeof front, tp_color_name(color));
+    bool ok = write_note_file(n->path, front, buf + off);
+    free(buf);
+    return ok;
+}
+
+/* front matter 里增删一行 `key: true`（保持其它行不变）。key = "pinned" / "ontop"。 */
+static void front_apply_flag(char *front, size_t cap, const char *key, bool on) {
+    size_t kl = strlen(key);
+    char line[64];
+    int ll = snprintf(line, sizeof line, "%s: true\n", key);
+    if (!front[0]) {
+        snprintf(front, cap, on ? "---\ncolor: yellow\n%s: true\n---\n" : "---\ncolor: yellow\n---\n", key);
+        return;
+    }
+    char out[TP_FRONT_CAP];
+    size_t o = 0;
+    bool had = false;
+    const char *p = front;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p + 1) : strlen(p);
+        size_t ln = len;
+        while (ln && (p[ln - 1] == '\n' || p[ln - 1] == '\r')) ln--;
+        if (ln > kl && strncmp(p, key, kl) == 0 && p[kl] == ':') {
+            had = true;
+            if (on && ll > 0 && o + (size_t)ll < sizeof out) {
+                memcpy(out + o, line, (size_t)ll);
+                o += (size_t)ll;
+            }
+        } else if (o + len < sizeof out) {
+            memcpy(out + o, p, len);
+            o += len;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    out[o] = 0;
+    if (!had && on) {   /* 新加一行，放在开头的 --- 之后 */
+        const char *nl = strchr(out, '\n');
+        if (nl) {
+            snprintf(front, cap, "%.*s%s%s", (int)(nl - out + 1), out, line, nl + 1);
+            return;
+        }
+    }
+    snprintf(front, cap, "%s", out);
+}
+
+/* 写一个 front matter 标记：pinned（列表排序）/ ontop（便签窗口钉住） */
+static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
+    if (index < 0 || index >= a->count) return false;
+    tp_note *n = &a->items[index];
+    if (strcmp(key, "ontop") == 0) n->ontop = on;
+    else n->pinned = on;
+
+    if (a->editor_open && index == a->editor_index) {
+        front_apply_flag(a->front, sizeof a->front, key, on);
+        return tp_save_body(a);      /* 立即落盘，重开后仍生效 */
+    }
+
+    size_t len = 0;
+    char *buf = read_file(n->path, &len);
+    if (!buf) return false;
+    size_t fl = 0;
+    int old = 0;
+    size_t off = parse_front(buf, len, &old, NULL, NULL, &fl);
+    char front[TP_FRONT_CAP];
+    if (fl > 0 && fl < sizeof front) {
+        memcpy(front, buf, fl);
+        front[fl] = 0;
+    } else {
+        front[0] = 0;
+    }
+    front_apply_flag(front, sizeof front, key, on);
+    bool ok = write_note_file(n->path, front, buf + off);
+    free(buf);
+    return ok;
+}
+
+/* 列表里的“置顶”：只是排序，排到列表最前 */
+bool tp_set_pinned(tp_app *a, int index, bool pinned) {
+    return set_note_flag(a, index, "pinned", pinned);
+}
+
+/* 便签窗口的“钉住”：窗口总在最上层，与列表排序无关 */
+bool tp_set_ontop(tp_app *a, int index, bool ontop) {
+    bool ok = set_note_flag(a, index, "ontop", ontop);
+    a->ontop = ontop;
+    return ok;
+}
+
+static bool contains_ci(const char *hay, const char *needle) {
+    size_t nl = strlen(needle);
+    if (!nl) return true;
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+            i++;
+        if (i == nl) return true;
+    }
+    return false;
+}
+
+bool tp_note_matches(const tp_note *n, const char *q) {
+    if (!q || !q[0]) return true;
+    char hay[TP_TITLE_CAP + TP_PREV_CAP + 2];
+    snprintf(hay, sizeof hay, "%s %s", n->title, n->preview);
+    return contains_ci(hay, q);
+}
+
+void tp_format_date(long long mtime, char *out, size_t cap) {
+    time_t t = (time_t)mtime;
+    struct tm tmv;
+    local_time(t, &tmv);
+    strftime(out, cap, "%m-%d %H:%M", &tmv);
+}
+
+/* 标题行：第一个有内容的行（1 基）；全是空行时返回 1。 */
+int tp_title_line(const char *body) {
+    if (!body) return 1;
+    int line = 1;
+    const char *p = body;
+    for (;;) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        size_t i = 0;
+        while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r')) i++;
+        if (i < n) return line;
+        if (!e) return 1;
+        p = e + 1;
+        line++;
+    }
+}
+
+/* 在 line_no 行的末尾插一行 "☐ "，返回新光标（力方框后一格）。 */
+bool tp_add_task_after(char *buf, size_t cap, int line_no, int *caret) {
+    if (!buf || line_no < 1) return false;
+    size_t len = strlen(buf);
+    size_t pos = 0;
+    for (int i = 1; i < line_no; i++) {
+        const char *nl = strchr(buf + pos, '\n');
+        if (!nl) { pos = len; break; }
+        pos = (size_t)(nl - buf) + 1;
+    }
+    if (pos <= len) {
+        const char *nl = strchr(buf + pos, '\n');
+        pos = nl ? (size_t)(nl - buf) : len;
+    }
+    int c2 = 0;
+    if (!tp_insert_text(buf, cap, (int)pos, "\n\xE2\x98\x90 ", &c2)) return false;
+    if (caret) *caret = c2;
+    return true;
+}
+
+/* 行首一个方框：☐ ↔ ☑，或 - [ ] ↔ - [x]；普通行插入 "☐ "。
+ * *caret（可选）拿到插入方框后光标应到的新偏移（行首 + 4），切换时不变。 */
+bool tp_toggle_box_line(char *buf, int line_no, int *caret) {
+    if (caret) *caret = -1;
+    if (!buf || line_no < 1) return false;
+
+    char *p = buf;
+    for (int i = 1; i < line_no; i++) {
+        char *nl = strchr(p, '\n');
+        if (!nl) return false;
+        p = nl + 1;
+    }
+
+    char *e = strchr(p, '\n');
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    size_t off = 0;
+    while (off < len && (p[off] == ' ' || p[off] == '\t')) off++;
+
+    if (off + 3 <= len && memcmp(p + off, "\xE2\x98\x90", 3) == 0) {
+        memcpy(p + off, "\xE2\x98\x91", 3);
+        return true;
+    }
+    if (off + 3 <= len && memcmp(p + off, "\xE2\x98\x91", 3) == 0) {
+        memcpy(p + off, "\xE2\x98\x90", 3);
+        return true;
+    }
+    if (off + 5 <= len && memcmp(p + off, "- [ ]", 5) == 0) {
+        p[off + 3] = 'x';
+        return true;
+    }
+    if (off + 5 <= len && memcmp(p + off, "- [x]", 5) == 0) {
+        p[off + 3] = ' ';
+        return true;
+    }
+
+    /* 插入新方框：丢掉行首空白，标记放到行首，后面留一格 */
+    size_t rest = strlen(p + off);
+    if (strlen(buf) + 4 >= TP_BODY_CAP) return false;
+    memmove(p + 4, p + off, rest + 1);
+    memcpy(p, "\xE2\x98\x90 ", 4);
+    if (caret) *caret = (int)(p - buf) + 4;
+    return true;
+}
+
+#define SYM_BOX    "\xE2\x98\x90"
+#define SYM_DONE   "\xE2\x98\x91"
+#define SYM_CANCEL "\xE2\x9C\x98"
+
+/* 定位第 line_no 行（1 基），返回行首指针与内容长度（不含换行）。 */
+static char *buf_line(char *buf, int line_no, size_t *len) {
+    if (!buf || line_no < 1) return NULL;
+    char *p = buf;
+    for (int i = 1; i < line_no; i++) {
+        char *nl = strchr(p, '\n');
+        if (!nl) return NULL;
+        p = nl + 1;
+    }
+    char *e = strchr(p, '\n');
+    size_t n = e ? (size_t)(e - p) : strlen(p);
+    while (n && p[n - 1] == '\r') n--;
+    *len = n;
+    return p;
+}
+
+static bool insert_text(char *buf, char *at, const char *s, size_t n) {
+    if (strlen(buf) + n >= TP_BODY_CAP) return false;
+    memmove(at + n, at, strlen(at) + 1);
+    memcpy(at, s, n);
+    return true;
+}
+
+static bool drop_field(char *buf, char *p, size_t *len, const char *name) {
+    size_t nlen = strlen(name);
+    for (size_t i = 0; i + nlen < *len; i++) {
+        if (memcmp(p + i, name, nlen) != 0) continue;
+        char *close = memchr(p + i, ')', *len - i);
+        if (!close) return false;
+        char *from = p + i;
+        if (from > p && from[-1] == ' ') from--;
+        size_t n = (size_t)(close + 1 - from);
+        memmove(from, from + n, strlen(from + n) + 1);
+        *len -= n;
+        return true;
+    }
+    return false;
+}
+
+static bool put_field(char *buf, char *p, size_t *len, const char *name) {
+    size_t nlen = strlen(name);
+    for (size_t i = 0; i + nlen <= *len; i++)
+        if (memcmp(p + i, name, nlen) == 0) return false;
+
+    time_t t = time(NULL);
+    struct tm tmv;
+    local_time(t, &tmv);
+    char stamp[64];
+    snprintf(stamp, sizeof stamp, " %s%04d-%02d-%02dT%02d:%02d:%02d)", name,
+             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    return insert_text(buf, p + *len, stamp, strlen(stamp));
+}
+
+bool tp_toggle_done_line(char *buf, int line_no) {
+    size_t len = 0;
+    char *p = buf_line(buf, line_no, &len);
+    if (!p) return false;
+    size_t off = 0;
+    while (off < len && (p[off] == ' ' || p[off] == '\t')) off++;
+
+    bool md_box = off + 5 <= len && !memcmp(p + off, "- [ ]", 5);
+    bool md_done = off + 5 <= len && !memcmp(p + off, "- [x]", 5);
+    bool md_cancel = off + 5 <= len && !memcmp(p + off, "- [-]", 5);
+    bool sym_box = off + 3 <= len && !memcmp(p + off, SYM_BOX, 3);
+    bool sym_done = off + 3 <= len && !memcmp(p + off, SYM_DONE, 3);
+    bool sym_cancel = off + 3 <= len && !memcmp(p + off, SYM_CANCEL, 3);
+
+    if (md_done) { p[off + 3] = ' '; }
+    else if (md_box) { p[off + 3] = 'x'; }
+    else if (md_cancel) { memcpy(p + off, "- [x]", 5); }
+    else if (sym_done) { memcpy(p + off, SYM_BOX, 3); }
+    else if (sym_box || sym_cancel) { memcpy(p + off, SYM_DONE, 3); }
+    else if (!insert_text(buf, p + off, SYM_DONE " ", 4)) return false;
+
+    p = buf_line(buf, line_no, &len);
+    if (md_done || sym_done) {   /* 取消完成：去掉完成时间 */
+        drop_field(buf, p, &len, "@done(");
+        return true;
+    }
+    drop_field(buf, p, &len, "@done(");
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@cancelled(");
+    p = buf_line(buf, line_no, &len);
+    put_field(buf, p, &len, "@done(");
+    return true;
+}
+
+bool tp_toggle_cancelled_line(char *buf, int line_no) {
+    size_t len = 0;
+    char *p = buf_line(buf, line_no, &len);
+    if (!p) return false;
+    size_t off = 0;
+    while (off < len && (p[off] == ' ' || p[off] == '\t')) off++;
+
+    bool md_box = off + 5 <= len && !memcmp(p + off, "- [ ]", 5);
+    bool md_done = off + 5 <= len && !memcmp(p + off, "- [x]", 5);
+    bool md_cancel = off + 5 <= len && !memcmp(p + off, "- [-]", 5);
+    bool sym_box = off + 3 <= len && !memcmp(p + off, SYM_BOX, 3);
+    bool sym_done = off + 3 <= len && !memcmp(p + off, SYM_DONE, 3);
+    bool sym_cancel = off + 3 <= len && !memcmp(p + off, SYM_CANCEL, 3);
+
+    if (md_cancel) { memcpy(p + off, "- [ ]", 5); }
+    else if (md_box || md_done) { memcpy(p + off, "- [-]", 5); }
+    else if (sym_cancel) { memcpy(p + off, SYM_BOX, 3); }
+    else if (sym_box || sym_done) { memcpy(p + off, SYM_CANCEL, 3); }
+    else if (!insert_text(buf, p + off, SYM_CANCEL " ", 4)) return false;
+
+    p = buf_line(buf, line_no, &len);
+    if (md_cancel || sym_cancel) {
+        drop_field(buf, p, &len, "@cancelled(");
+        return true;
+    }
+    drop_field(buf, p, &len, "@cancelled(");
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@done(");
+    p = buf_line(buf, line_no, &len);
+    put_field(buf, p, &len, "@cancelled(");
+    return true;
+}
+
+bool tp_toggle_started_line(char *buf, int line_no) {
+    size_t len = 0;
+    char *p = buf_line(buf, line_no, &len);
+    if (!p) return false;
+    if (drop_field(buf, p, &len, "@started(")) return true;
+    p = buf_line(buf, line_no, &len);
+    return put_field(buf, p, &len, "@started(");
+}
+
+int tp_archive_done(char *buf, size_t cap) {
+    static char out[TP_BODY_CAP];
+    static char moved[TP_BODY_CAP];
+    size_t total = strlen(buf);
+
+    size_t arch_off = total;
+    for (char *q = buf; q < buf + total;) {
+        char *e = strchr(q, '\n');
+        size_t n = e ? (size_t)(e - q) : strlen(q);
+        size_t off = 0;
+        while (off < n && (q[off] == ' ' || q[off] == '\t')) off++;
+        if (n - off >= 10 && !memcmp(q + off, "## Archive", 10)) arch_off = (size_t)(q - buf);
+        if (!e) break;
+        q = e + 1;
+    }
+
+    size_t o = 0, m = 0;
+    int count = 0;
+    for (char *q = buf; q < buf + arch_off;) {
+        char *e = strchr(q, '\n');
+        size_t n = e ? (size_t)(e - q + 1) : (size_t)(buf + arch_off - q);
+        size_t cl = n;
+        while (cl && (q[cl - 1] == '\n' || q[cl - 1] == '\r')) cl--;
+        size_t off = 0;
+        while (off < cl && (q[off] == ' ' || q[off] == '\t')) off++;
+
+        bool done = (cl - off >= 5 && !memcmp(q + off, "- [x]", 5)) ||
+                    (cl - off >= 3 && !memcmp(q + off, SYM_DONE, 3));
+        if (done) {
+            if (m + n < sizeof moved) { memcpy(moved + m, q, n); m += n; }
+            count++;
+        } else if (o + n < sizeof out) {
+            memcpy(out + o, q, n);
+            o += n;
+        }
+        if (!e) break;
+        q = e + 1;
+    }
+
+    if (arch_off == total) {
+        const char *hdr = "\n## Archive\n";
+        if (o + strlen(hdr) < sizeof out) { memcpy(out + o, hdr, strlen(hdr)); o += strlen(hdr); }
+    } else {
+        size_t rest = total - arch_off;
+        if (o + rest < sizeof out) { memcpy(out + o, buf + arch_off, rest); o += rest; }
+    }
+    if (o + m < sizeof out) { memcpy(out + o, moved, m); o += m; }
+    out[o] = 0;
+    if (o + 1 > cap) return -1;
+    memcpy(buf, out, o + 1);
+    return count;
+}
+
+bool tp_started_elapsed(const char *body, char *out, size_t cap) {
+    const char *p = strstr(body, "@started(");
+    if (!p) return false;
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+    if (sscanf(p + 9, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) < 5) return false;
+    struct tm tmv;
+    memset(&tmv, 0, sizeof tmv);
+    tmv.tm_year = y - 1900;
+    tmv.tm_mon = mo - 1;
+    tmv.tm_mday = d;
+    tmv.tm_hour = h;
+    tmv.tm_min = mi;
+    tmv.tm_sec = s;
+    time_t start = mktime(&tmv);
+    if (start <= 0) return false;
+    long long secs = (long long)time(NULL) - (long long)start;
+    if (secs < 0) secs = 0;
+    snprintf(out, cap, "\xE2\x8F\xB1 %02lld:%02lld:%02lld",
+             secs / 3600, (secs / 60) % 60, secs % 60);
+    return true;
+}
+
+/* ---- Markdown 快捷键 ---- */
+
+static int mark_line_start(const char *buf, int pos) {
+    while (pos > 0 && buf[pos - 1] != '\n') pos--;
+    return pos;
+}
+
+static int mark_line_end(const char *buf, int pos, size_t len) {
+    while (pos < (int)len && buf[pos] != '\n') pos++;
+    return pos;
+}
+
+bool tp_wrap_selection(char *buf, size_t cap, int cursor, int anchor, const char *open, const char *close,
+                       int *caret) {
+    if (!buf || !open || !close) return false;
+    size_t len = strlen(buf);
+    int a = anchor < cursor ? anchor : cursor;
+    int b = anchor < cursor ? cursor : anchor;
+    if (a < 0) a = 0;
+    if (b > (int)len) b = (int)len;
+    size_t ol = strlen(open), cl = strlen(close);
+    if (len + ol + cl + 1 > cap) return false;
+
+    memmove(buf + b + ol + cl, buf + b, len - (size_t)b + 1);   /* 尾段右移 */
+    memmove(buf + a + ol, buf + a, (size_t)(b - a));            /* 选中的文字右移 */
+    memcpy(buf + a, open, ol);
+    memcpy(buf + b + ol, close, cl);
+    if (caret) *caret = b + (int)ol;                             /* 无选区时落在标记中间 */
+    return true;
+}
+
+bool tp_toggle_line_prefix(char *buf, size_t cap, int cursor, int anchor, const char *prefix, int *caret) {
+    if (!buf || !prefix || !*prefix) return false;
+    size_t len = strlen(buf);
+    int a = anchor < cursor ? anchor : cursor;
+    int b = anchor < cursor ? cursor : anchor;
+    if (a < 0) a = 0;
+    if (b > (int)len) b = (int)len;
+    int start = mark_line_start(buf, a);
+    int end = mark_line_end(buf, b, len);
+    size_t pl = strlen(prefix);
+
+    int starts[512];
+    int n = 0;
+    for (int p = start;;) {
+        int e = mark_line_end(buf, p, len);
+        if (e > p && n < 512) starts[n++] = p;   /* 空行不加前缀 */
+        if (e >= end) break;
+        p = e + 1;
+    }
+    if (!n) {   /* 全空行：也给当前行加上 */
+        starts[n++] = start;
+        if (len + pl + 1 > cap) return false;
+        memmove(buf + start + pl, buf + start, len - (size_t)start + 1);
+        memcpy(buf + start, prefix, pl);
+        if (caret) *caret = start + (int)pl;
+        return true;
+    }
+
+    bool all = true;
+    for (int i = 0; i < n; i++) {
+        int s = starts[i];
+        int e = mark_line_end(buf, s, len);
+        if ((size_t)(e - s) < pl || memcmp(buf + s, prefix, pl) != 0) {
+            all = false;
+            break;
+        }
+    }
+
+    if (all) {   /* 去掉前缀：从后往前删 */
+        for (int i = n - 1; i >= 0; i--) {
+            int s = starts[i];
+            memmove(buf + s, buf + s + pl, len - (size_t)(s + pl) + 1);
+            len -= pl;
+        }
+        if (caret) *caret = end - (int)(pl * (size_t)n);
+    } else {     /* 加上前缀：从后往前插 */
+        if (len + pl * (size_t)n + 1 > cap) return false;
+        for (int i = n - 1; i >= 0; i--) {
+            int s = starts[i];
+            memmove(buf + s + pl, buf + s, len - (size_t)s + 1);
+            memcpy(buf + s, prefix, pl);
+            len += pl;
+        }
+        if (caret) *caret = end + (int)(pl * (size_t)n);
+    }
+    return true;
+}
+
+/* 在 pos 处插入文本，*caret 返回插入后的光标偏移。 */
+bool tp_insert_text(char *buf, size_t cap, int pos, const char *text, int *caret) {
+    if (!buf || !text) return false;
+    size_t len = strlen(buf), n = strlen(text);
+    if (pos < 0) pos = 0;
+    if ((size_t)pos > len) pos = (int)len;
+    if (len + n + 1 > cap) return false;
+    memmove(buf + pos + n, buf + pos, len - (size_t)pos + 1);
+    memcpy(buf + pos, text, n);
+    if (caret) *caret = pos + (int)n;
+    return true;
+}

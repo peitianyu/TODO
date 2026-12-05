@@ -1,0 +1,4 @@
+#include <windows.h>
+
+/* 应用图标：src\app.ico 由 scripts\make-icon.ps1 生成 */
+1 ICON "app.ico"

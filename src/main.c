@@ -1,0 +1,413 @@
+/* 便签：列表 + 弹窗的最小实现。
+ *
+ *   ./build.sh lib       用 gcc 编 CUI → lib/libcui.a
+ *   ./build.sh dev       tcc 编本工程 → bin/app_dev
+ *   ./build.sh release   gcc 编本工程 → bin/app
+ *   ./build.sh shot x.png 无头渲染一张图
+ */
+#include "app.h"
+
+#include <cui/cui_app.h>
+#include <cui/cui_render.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static HWND g_self_hwnd;
+#endif
+
+/* CUI 内置字体不含中文与 ☐/☑，按顺序挂两份回退字体：中文用系统字体，符号用 DejaVu。 */
+static void add_fallback(cui_ctx *ui, const char *path) {
+    cui_font f = cui_font_load_file(ui, path);
+    if (f < 0) return;
+    cui_font_add_fallback(ui, CUI_FONT_BODY, f);
+    cui_font_add_fallback(ui, CUI_FONT_MEDIUM, f);
+    cui_font_add_fallback(ui, CUI_FONT_DISPLAY, f);
+    cui_font_add_fallback(ui, CUI_FONT_MONO, f);
+    printf("回退字体: %s\n", path);
+}
+
+static void load_fonts(cui_ctx *ui) {
+    static const char *cjk[] = {
+        "/mnt/c/Windows/Fonts/simhei.ttf",
+        "/mnt/c/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/msyh.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        NULL,
+    };
+    static const char *symbols[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf",
+        "C:/Windows/Fonts/seguisym.ttf",
+        NULL,
+    };
+    for (int i = 0; cjk[i]; i++) add_fallback(ui, cjk[i]);
+    for (int i = 0; symbols[i]; i++) add_fallback(ui, symbols[i]);
+}
+
+#ifdef _WIN32
+static HANDLE g_note_mutex = NULL;
+static HANDLE g_list_mutex = NULL;
+
+static bool note_lock_acquire(const char *path) {
+    unsigned h = 2166136261u;
+    for (const char *p = path; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    char name[64];
+    snprintf(name, sizeof name, "Local\\TodoPlus-%08X", h);
+    g_note_mutex = CreateMutexA(NULL, TRUE, name);
+    return g_note_mutex != NULL && GetLastError() != ERROR_ALREADY_EXISTS;
+}
+
+static bool list_lock_acquire(void) {
+    g_list_mutex = CreateMutexA(NULL, TRUE, "Local\\TodoPlusList");
+    return g_list_mutex != NULL && GetLastError() != ERROR_ALREADY_EXISTS;
+}
+#endif
+
+/* ------------------------------------------------------------------------ */
+/* 同一份数据只开一个窗口：重复启动时把已有窗口调到最前，而不是报错。       */
+/* 窗口属性不能跨进程读，所以用 WM_COPYDATA 逐个问：「这条便签是你吗？」     */
+/* ------------------------------------------------------------------------ */
+#ifdef _WIN32
+#define TP_CD_NOTE 0x54504E54u   /* 'TPNT' */
+#define TP_CD_LIST 0x54504C53u   /* 'TPLS' */
+
+static WNDPROC g_prev_wndproc = NULL;
+static char g_watch_path[TP_PATH_CAP];   /* 本窗口负责的便签（空 = 列表窗口） */
+
+static bool same_path(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca == '/') ca = '\\';
+        if (cb == '/') cb = '\\';
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return *a == *b;
+}
+
+static void bring_to_front(HWND h) {
+    ShowWindow(h, SW_RESTORE);
+    DWORD fg = GetWindowThreadProcessId(GetForegroundWindow(), NULL);
+    DWORD target = GetWindowThreadProcessId(h, NULL);
+    bool attach = fg && target && fg != target;
+    if (attach) AttachThreadInput(fg, target, TRUE);
+    BringWindowToTop(h);
+    SetForegroundWindow(h);
+    if (attach) AttachThreadInput(fg, target, FALSE);
+}
+
+/* 拦截 WM_COPYDATA：别的实例来问「这条便签/列表是不是你」，是就自己跳到最前 */
+static LRESULT CALLBACK tp_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COPYDATA && lp) {
+        const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
+        const char *what = (const char *)cd->lpData;
+        if (what && cd->cbData > 0) {
+            if (cd->dwData == TP_CD_LIST && !g_watch_path[0]) {
+                bring_to_front(hwnd);
+                return 1;
+            }
+            if (cd->dwData == TP_CD_NOTE && g_watch_path[0] && same_path(what, g_watch_path)) {
+                bring_to_front(hwnd);
+                return 1;
+            }
+        }
+        return 0;
+    }
+    return g_prev_wndproc ? CallWindowProcA(g_prev_wndproc, hwnd, msg, wp, lp)
+                          : DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void hook_window(HWND hwnd, const char *watch) {
+    snprintf(g_watch_path, sizeof g_watch_path, "%s", watch ? watch : "");
+    if (!hwnd) return;
+    SetPropA(hwnd, watch && watch[0] ? "TodoPlusNote" : "TodoPlusList", (HANDLE)1);
+    g_prev_wndproc = (WNDPROC)SetWindowLongPtrA(hwnd, GWLP_WNDPROC, (LONG_PTR)tp_wnd_proc);
+}
+
+typedef struct {
+    unsigned kind;
+    const char *arg;
+    bool found;
+} ask_state;
+static ask_state g_ask;
+
+static BOOL CALLBACK ask_proc(HWND hwnd, LPARAM lp) {
+    (void)lp;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+    COPYDATASTRUCT cd;
+    cd.dwData = g_ask.kind;
+    cd.cbData = (DWORD)(strlen(g_ask.arg) + 1);
+    cd.lpData = (void *)g_ask.arg;
+    DWORD_PTR res = 0;
+    if (SendMessageTimeoutA(hwnd, WM_COPYDATA, (WPARAM)hwnd, (LPARAM)&cd, SMTO_ABORTIFHUNG, 300, &res) &&
+        res == 1) {
+        g_ask.found = true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* 已经有窗口认领就把它调到最前并返回 true */
+static bool focus_existing(unsigned kind, const char *arg) {
+    g_ask.kind = kind;
+    g_ask.arg = arg ? arg : "";
+    g_ask.found = false;
+    EnumWindows(ask_proc, 0);
+    return g_ask.found;
+}
+#endif
+
+void tp_focus_list_window(void) {
+#ifdef _WIN32
+    if (focus_existing(TP_CD_LIST, "")) return;
+
+    /* 列表窗口已关闭：重新起一个 */
+    char exe[MAX_PATH];
+    if (!GetModuleFileNameA(NULL, exe, sizeof exe)) return;
+    char cmd[MAX_PATH + 4];
+    snprintf(cmd, sizeof cmd, "\"%s\"", exe);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#endif
+}
+
+void tp_close_window(void) {
+    if (g_self_hwnd) PostMessageA(g_self_hwnd, WM_CLOSE, 0, 0);
+}
+
+void tp_set_topmost(bool on) {
+#ifdef _WIN32
+    if (g_self_hwnd)
+        SetWindowPos(g_self_hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#else
+    (void)on;
+#endif
+}
+
+void tp_spawn_note_path(const char *path) {
+#ifdef _WIN32
+    char exe[MAX_PATH];
+    if (!GetModuleFileNameA(NULL, exe, sizeof exe)) return;
+    char cmd[2048];
+    snprintf(cmd, sizeof cmd, "\"%s\" --note \"%s\"", exe, path);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    (void)path;
+#endif
+}
+
+void tp_open_note_window(tp_app *a, int index) {
+    if (!a || index < 0 || index >= a->count) return;
+#ifdef _WIN32
+    tp_spawn_note_path(a->items[index].path);
+#else
+    a->selected = index;
+    if (tp_load_body(a, index)) a->editor_open = true;
+#endif
+}
+
+int main(int argc, char **argv) {
+    const char *shot = NULL;
+    const char *note_path = NULL;
+    int frames = 60;
+    int open_index = -1;
+    int caret_line = 0, caret_col = 1;
+    int hover_index = -1;
+    int spawn_index = -1;
+    bool focus_list = false;
+    bool dark = false, gpu = false;
+    bool start_archive = false;
+    int click_x = -1, click_y = -1;
+    int rclick_x = -1, rclick_y = -1;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--open") && i + 1 < argc) open_index = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--caret") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &caret_line, &caret_col);
+        else if (!strcmp(argv[i], "--note") && i + 1 < argc) note_path = argv[++i];
+        else if (!strcmp(argv[i], "--hover") && i + 1 < argc) hover_index = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--spawn") && i + 1 < argc) spawn_index = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--focus-list")) focus_list = true;
+        else if (!strcmp(argv[i], "--click") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &click_x, &click_y);
+        else if (!strcmp(argv[i], "--rclick") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &rclick_x, &rclick_y);
+        else if (!strcmp(argv[i], "--archive")) start_archive = true;
+        else if (!strcmp(argv[i], "--dark")) dark = true;
+        else if (!strcmp(argv[i], "--gpu")) gpu = true;
+        else {
+            fprintf(stderr, "用法: %s [--shot out.png] [--frames N] [--open N] [--caret L:C] [--hover N] "
+                            "[--note PATH] [--click X:Y] [--rclick X:Y] [--archive] [--spawn N] "
+                            "[--focus-list] [--dark] [--gpu]\n",
+                    argv[0]);
+            return 2;
+        }
+    }
+
+    static tp_app app;
+    bool note_mode = note_path != NULL;
+    if (note_mode) {
+#ifdef _WIN32
+        /* 同一条便签重复打开：把已有窗口调到最前面，不弹错误框，也不开第二个 */
+        if (!shot && !note_lock_acquire(note_path)) {
+            focus_existing(TP_CD_NOTE, note_path);
+            return 0;
+        }
+#endif
+        if (!tp_open_single(&app, note_path)) {
+            fprintf(stderr, "无法打开便签: %s\n", note_path);
+            return 1;
+        }
+    } else {
+#ifdef _WIN32
+        /* 列表也只开一个：再次启动 exe 就把旧窗口提到前面，免得两个进程抢同一个 notes 目录 */
+        if (!shot && spawn_index < 0 && !list_lock_acquire()) {
+            focus_existing(TP_CD_LIST, "");
+            return 0;
+        }
+#endif
+        if (!tp_store_init(&app)) {
+            fputs("无法初始化数据目录（HOME / USERPROFILE / TODOPLUS_DIR）\n", stderr);
+            return 1;
+        }
+        app.force_hover = hover_index;
+        app.selected = -1;
+        if (start_archive) {
+            app.show_archive = true;
+            tp_store_reload(&app);
+        }
+        printf("便签目录: %s（%d 条）\n", app.notes, app.count);
+    }
+
+    if (!note_mode && spawn_index >= 0) {
+        tp_open_note_window(&app, spawn_index);
+        return 0;
+    }
+
+    cui_app *win = cui_app_create(&(cui_app_desc){
+        .title = note_mode && app.items[0].title[0] ? app.items[0].title : "便签",
+        .width = note_mode ? 380 : 420,
+        .height = note_mode ? 420 : 700,
+        .custom_title_bar = true,
+        .hidden = shot != NULL,
+        .continuous = shot != NULL,
+        .no_vsync = shot != NULL,
+        .theme = dark ? CUI_THEME_DARK : CUI_THEME_LIGHT,
+        .renderer = gpu ? CUI_RENDERER_GPU : CUI_RENDERER_AUTO,
+        .accent = CUI_ACCENT_AMBER,
+    });
+    if (!win) {
+        fputs("cui_app_create 失败：没有可用的窗口后端\n", stderr);
+        return 1;
+    }
+
+    cui_ctx *ui = cui_app_ui(win);
+    load_fonts(ui);
+
+#ifdef _WIN32
+    g_self_hwnd = (HWND)cui_app_native_window(win);
+    if (g_self_hwnd) {
+        /* 用 exe 里嵌入的图标（src\app.rc），任务栏/Alt-Tab 才认 */
+        HICON ico = (HICON)LoadImageA(GetModuleHandleA(NULL), MAKEINTRESOURCEA(1), IMAGE_ICON,
+                                      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+        HICON ico_sm = (HICON)LoadImageA(GetModuleHandleA(NULL), MAKEINTRESOURCEA(1), IMAGE_ICON,
+                                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+        if (ico) SendMessageA(g_self_hwnd, WM_SETICON, ICON_BIG, (LPARAM)ico);
+        if (ico_sm) SendMessageA(g_self_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)ico_sm);
+    }
+    if (!note_mode) {
+        HWND hwnd = g_self_hwnd;
+        if (hwnd) hook_window(hwnd, "");
+    } else if (app.ontop) {
+        tp_set_topmost(true);   /* 上次钉住的便签窗口，开窗就总在最上层 */
+    }
+    if (note_mode) hook_window(g_self_hwnd, note_path);
+#endif
+
+    if (!note_mode && open_index >= 0 && open_index < app.count) {
+        app.selected = open_index;
+        if (tp_load_body(&app, open_index)) app.editor_open = true;
+    }
+    if (!note_mode && caret_line > 0) tp_ui_request_caret(caret_line, caret_col);
+
+    int drawn = 0;
+    char last_title[240] = "";
+    while (cui_app_frame(win)) {
+        if (note_mode) {
+            char t[240];
+            snprintf(t, sizeof t, "%s%s", app.items[0].title[0] ? app.items[0].title : "便签",
+                     app.dirty ? " \xE2\x80\xA2" : "");
+            if (strcmp(t, last_title) != 0) {
+                snprintf(last_title, sizeof last_title, "%s", t);
+                cui_app_set_title(NULL, last_title);
+            }
+            tp_ui_note(ui, &app);
+        } else {
+            tp_ui_list(ui, &app);
+        }
+        if (shot && ++drawn >= frames) break;
+#ifdef _WIN32
+        if (shot && click_x >= 0 && drawn == frames - 12)
+            SendMessageA(g_self_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(click_x, click_y));
+        if (shot && click_x >= 0 && g_self_hwnd && drawn == frames - 11)
+            SendMessageA(g_self_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(click_x, click_y));
+        if (shot && click_x >= 0 && g_self_hwnd && drawn == frames - 10)
+            SendMessageA(g_self_hwnd, WM_LBUTTONUP, 0, MAKELPARAM(click_x, click_y));
+        if (shot && rclick_x >= 0 && drawn == frames - 12)
+            SendMessageA(g_self_hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(rclick_x, rclick_y));
+        if (shot && rclick_x >= 0 && g_self_hwnd && drawn == frames - 11)
+            SendMessageA(g_self_hwnd, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(rclick_x, rclick_y));
+        if (shot && rclick_x >= 0 && g_self_hwnd && drawn == frames - 10)
+            SendMessageA(g_self_hwnd, WM_RBUTTONUP, 0, MAKELPARAM(rclick_x, rclick_y));
+#endif
+        if (note_mode && focus_list && drawn == 15) {
+            tp_focus_list_window();
+            break;
+        }
+    }
+
+    /* 关窗时兜底保存 */
+    if (app.dirty) tp_save_body(&app);
+
+    if (shot) {
+        const cui_draw_data *dd = cui_get_draw_data(ui);
+        int w = dd->width_px, h = dd->height_px;
+        unsigned char *px = w > 0 && h > 0 ? calloc((size_t)w * h, 4) : NULL;
+        bool ok = px && cui_app_screenshot(win, px, w, h) && cui_write_png(shot, px, w, h, w * 4);
+        printf("%s %s  %dx%d px  frames=%d  backend=%s\n", ok ? "wrote" : "FAILED", shot, w, h, drawn,
+               cui_app_backend(win) ? cui_app_backend(win) : "?");
+        free(px);
+        cui_app_destroy(win);
+        return ok ? 0 : 1;
+    }
+
+    cui_app_destroy(win);
+    return 0;
+}
