@@ -1675,3 +1675,35 @@ bool tp_insert_text(char *buf, size_t cap, int pos, const char *text, int *caret
     if (caret) *caret = pos + (int)n;
     return true;
 }
+
+/* Alt+E：当前行 @est 循环 15m → 30m → 1h → 2h → 删除；自定义值回到 15m */
+bool tp_cycle_est(char *buf, size_t cap, int line_no, int *caret) {
+    if (caret) *caret = -1;
+    if (!buf) return false;
+
+    size_t len = 0;
+    char *p = buf_line(buf, line_no, &len);
+    if (!p) return false;
+
+    int cur = line_est_min(p, len);
+    int next;
+    if (cur == 0) next = 15;
+    else if (cur == 15) next = 30;
+    else if (cur == 30) next = 60;
+    else if (cur == 60) next = 120;
+    else if (cur == 120) next = 0;
+    else next = 15;                 /* 手写的其它值：从头开始 */
+
+    if (cur > 0 && !drop_field(buf, p, &len, "@est(")) return false;
+    if (next > 0) {
+        len = 0;
+        p = buf_line(buf, line_no, &len);
+        if (!p) return false;
+        const char *lbl = next == 15 ? "15m" : next == 30 ? "30m" : next == 60 ? "1h" : "2h";
+        char tag[24];
+        int n = snprintf(tag, sizeof tag, "%s@est(%s)", len ? " " : "", lbl);
+        if (n < 0) return false;
+        if (!insert_text(buf, p + len, tag, (size_t)n)) return false;
+    }
+    return true;
+}

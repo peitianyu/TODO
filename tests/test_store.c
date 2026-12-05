@@ -328,6 +328,25 @@ int main(void) {
     assert(tp_toggle_line_prefix(lb, sizeof lb, 0, 0, "- ", &caret));
     assert(strcmp(lb, "- ") == 0);
 
+    /* Alt+E：@est 循环 15m → 30m → 1h → 2h → 删除；自定义值回到 15m */
+    char eb[128];
+    snprintf(eb, sizeof eb, "☐ 写报告");
+    assert(tp_cycle_est(eb, sizeof eb, 1, NULL));
+    assert(strstr(eb, "@est(15m)") != NULL);
+    assert(tp_cycle_est(eb, sizeof eb, 1, NULL));
+    assert(strstr(eb, "@est(30m)") != NULL);
+    assert(tp_cycle_est(eb, sizeof eb, 1, NULL));
+    assert(strstr(eb, "@est(1h)") != NULL);
+    assert(tp_cycle_est(eb, sizeof eb, 1, NULL));
+    assert(strstr(eb, "@est(2h)") != NULL);
+    assert(tp_cycle_est(eb, sizeof eb, 1, NULL));
+    assert(strstr(eb, "@est(") == NULL);
+
+    snprintf(eb, sizeof eb, "☐ x @est(45m)");
+    assert(tp_cycle_est(eb, sizeof eb, 1, NULL));
+    assert(strstr(eb, "@est(15m)") != NULL);
+    assert(strstr(eb, "45m") == NULL);
+
     puts("test_store: ok");
     return 0;
 }

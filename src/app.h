@@ -153,6 +153,8 @@ bool tp_timing_get(const char *body, tp_timing *t);
 bool tp_wrap_selection(char *buf, size_t cap, int cursor, int anchor, const char *open, const char *close,
                        int *caret);
 bool tp_toggle_line_prefix(char *buf, size_t cap, int cursor, int anchor, const char *prefix, int *caret);
+/* Alt+E：当前行的 @est 循环 15m → 30m → 1h → 2h → 删除 */
+bool tp_cycle_est(char *buf, size_t cap, int line_no, int *caret);
 /* 在 pos 处插入文本，*caret 返回插入后的光标偏移 */
 bool tp_insert_text(char *buf, size_t cap, int pos, const char *text, int *caret);
 /* 便签图片：生成 assets/ 下的唯一路径（rel 给 Markdown 用，abs 给文件用） */

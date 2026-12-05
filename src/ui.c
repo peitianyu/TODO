@@ -138,6 +138,8 @@ static void note_dialog(cui_ctx *ui, tp_app *a, double now) {
                 todo_changed = tp_toggle_cancelled_line(a->body, r.line);
             } else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_S)) {
                 todo_changed = tp_toggle_started_line(a->body, r.line);
+            } else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_E)) {
+                todo_changed = tp_cycle_est(a->body, sizeof a->body, r.line, NULL);
             }
         }
         if (todo_changed) {
@@ -750,6 +752,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                     changed = tp_toggle_cancelled_line(a->body, r.line);
                 else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_S))
                     changed = tp_toggle_started_line(a->body, r.line);
+                else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_E))
+                    changed = tp_cycle_est(a->body, sizeof a->body, r.line, &caret);
                 /* Markdown 样式：有选区包住选区，没选区插入标记并把光标放中间 */
                 else if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_B))
                     changed = tp_wrap_selection(a->body, sizeof a->body, r.cursor, r.anchor, "**", "**", &caret);

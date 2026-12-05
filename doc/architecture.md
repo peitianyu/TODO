@@ -226,7 +226,7 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 1. **文件/元数据层**：`scan_flat`、`scan_subdirs`、`parse_front`、`analyse_body`、
    `read_meta`、`write_note_file`、`move_note`、`set_note_flag`、`tp_store_init/reload`。
 2. **Markdown 文本层**：`tp_toggle_box_line`、`tp_toggle_done/cancelled/started_line`、
-   `tp_archive_done`、`tp_wrap_selection`、`tp_toggle_line_prefix`、`tp_insert_text`。
+   `tp_archive_done`、`tp_wrap_selection`、`tp_toggle_line_prefix`、`tp_cycle_est`、`tp_insert_text`。
 
 两层之间没有调用关系（文本层不读文件），只是放在同一个 `.c` 里。文本层的统一约定：
 
