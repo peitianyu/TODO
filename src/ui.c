@@ -68,6 +68,8 @@ static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected
                     cui_text(ui, "逾期", .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
                 else if (n->due_today)
                     cui_text(ui, "今日", .size = 11, .color = CUI_COLOR_WARNING, .nowrap = true);
+                if (n->est_over)
+                    cui_text(ui, "超时", .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
                 if (a->view == TP_VIEW_ARCHIVE) {
                     cui_icon(ui, CUI_ICON_FOLDER, 12, INK_MUTED);
                     cui_text(ui, n->cat[0] ? n->cat : "未分类", .size = 11, .color = INK_MUTED, .nowrap = true);
@@ -604,8 +606,26 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     a->editor_was_open = a->editor_open;
 }
 
-void tp_ui_note(cui_ctx *ui, tp_app *a) {
-    double now = cui_time(ui);
+/* 预计完成时刻：同一天只显示时分，跨天带上日期 */
+static void fmt_eta(const tp_timing *tm, char *out, size_t cap) {
+    time_t eta = (time_t)tm->eta_sec;
+    time_t now = time(NULL);
+    struct tm et, nt, *p;
+    /* localtime 返回同一块静态缓冲：必须一次取一个并立刻拷走 */
+    p = localtime(&eta);
+    if (!p) { out[0] = 0; return; }
+    et = *p;
+    p = localtime(&now);
+    if (!p) { out[0] = 0; return; }
+    nt = *p;
+    if (et.tm_year == nt.tm_year && et.tm_yday == nt.tm_yday)
+        snprintf(out, cap, "\xC2\xB7 预计 %02d:%02d 完成", et.tm_hour, et.tm_min);
+    else
+        snprintf(out, cap, "\xC2\xB7 预计 %02d-%02d %02d:%02d", et.tm_mon + 1, et.tm_mday,
+                 et.tm_hour, et.tm_min);
+}
+
+void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     const cui_color *pal = tp_palette();
     int color = a->count ? a->items[0].color : TP_YELLOW;
     bool sticker = a->count > 0 && a->items[0].sticker;
@@ -755,6 +775,39 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {
                 a->dirty = true;
                 a->dirty_at = now;
             }
+            }
+        }
+
+        /* 底部状态条：保存状态 + 计时 / 预计完成（@est 与 Alt+S 配合） */
+        {
+            tp_timing tm;
+            bool timing = tp_timing_get(a->body, &tm);
+            cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_y = 5, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                const char *status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
+                cui_text(ui, status, .size = 11,
+                         .color = a->save_failed ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_MUTED,
+                         .nowrap = true, .width = CUI_FILL);
+                if (timing) {
+                    char used[40];
+                    snprintf(used, sizeof used, "\xE2\x8F\xB1 %02d:%02d:%02d",
+                             tm.elapsed_sec / 3600, (tm.elapsed_sec / 60) % 60, tm.elapsed_sec % 60);
+                    cui_text(ui, used, .size = 11, .color = CUI_COLOR_SUCCESS, .nowrap = true);
+                    if (tm.has_est) {
+                        char est[64];
+                        if (tm.over) {
+                            int over = (tm.elapsed_sec - tm.est_min * 60) / 60;
+                            if (over < 1) over = 1;
+                            snprintf(est, sizeof est, "\xC2\xB7 超时 %dm", over);
+                            cui_text(ui, est, .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
+                        } else {
+                            fmt_eta(&tm, est, sizeof est);
+                            cui_text(ui, est, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                        }
+                    }
+                } else {
+                    cui_text(ui, "Alt+S 计时 \xC2\xB7 @est(30m)", .size = 11,
+                             .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                }
             }
         }
     }

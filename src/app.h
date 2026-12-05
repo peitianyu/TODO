@@ -44,6 +44,7 @@ typedef struct {
     bool ontop;                       /* 窗口钉住：便签窗口总在最上层 */
     bool due_today;                   /* 有未完成任务今天到期 */
     bool overdue;                     /* 有未完成任务已过期 */
+    bool est_over;                    /* 有计时中的任务超过预计耗时 */
     bool sticker;                     /* 桌面贴纸形态（存 front matter 的 sticker） */
 } tp_note;
 
@@ -138,6 +139,16 @@ bool tp_toggle_cancelled_line(char *buf, int line_no);
 bool tp_toggle_started_line(char *buf, int line_no);
 int  tp_archive_done(char *buf, size_t cap);
 bool tp_started_elapsed(const char *body, char *out, size_t cap);
+/* 计时信息：当前 @started 任务的已用时间、@est 预计耗时、是否超时、预计完成时刻 */
+typedef struct tp_timing {
+    bool active;                      /* 有 @started */
+    bool has_est;                     /* 同一任务行有 @est(...) */
+    bool over;                        /* 已用 > 预计 */
+    int  elapsed_sec;
+    int  est_min;
+    long long eta_sec;                /* 预计完成时刻（time_t 秒） */
+} tp_timing;
+bool tp_timing_get(const char *body, tp_timing *t);
 /* Markdown 编辑：选区两侧插入包裹标记 / 给选中行加（去）前缀，*caret 返回新光标偏移 */
 bool tp_wrap_selection(char *buf, size_t cap, int cursor, int anchor, const char *open, const char *close,
                        int *caret);

@@ -96,6 +96,24 @@ int main(void) {
     assert(!strstr(a.items[0].preview, "@due"));
     assert(a.overdue_count == 1 && a.due_today_count == 1);
 
+    /* @est：预计耗时解析（1h30m = 90m）与超时判定 */
+    snprintf(a.body, sizeof a.body,
+             "est test\n\xE2\x98\x90 work @started(2000-01-01T00:00:00) @est(1h30m)\n");
+    a.dirty = true;
+    assert(tp_save_body(&a));
+    tp_store_reload(&a);
+    assert(a.items[0].est_over);
+    tp_timing tm;
+    assert(tp_timing_get(a.body, &tm));
+    assert(tm.active && tm.has_est && tm.est_min == 90 && tm.over);
+
+    snprintf(a.body, sizeof a.body,
+             "est test\n\xE2\x98\x90 work @started(2000-01-01T00:00:00) @est(99999999m)\n");
+    assert(tp_save_body(&a));
+    tp_store_reload(&a);
+    assert(!a.items[0].est_over);
+    assert(tp_timing_get(a.body, &tm) && tm.est_min == 99999999 && !tm.over);
+
     assert(tp_set_color(&a, 0, TP_BLUE));
     tp_store_reload(&a);
     assert(a.items[0].color == TP_BLUE);

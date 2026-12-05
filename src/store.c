@@ -242,6 +242,59 @@ static bool line_due(const char *p, size_t len, int *ymd) {
     return false;
 }
 
+/* 行内时间戳，如 @started(2026-12-05T09:00:00) */
+static bool line_stamp(const char *p, size_t len, const char *key, time_t *out) {
+    size_t kl = strlen(key);
+    for (size_t i = 0; i + kl <= len; i++) {
+        if (memcmp(p + i, key, kl) != 0) continue;
+        char buf[32];
+        size_t n = len - (i + kl);
+        if (n >= sizeof buf) n = sizeof buf - 1;
+        memcpy(buf, p + i + kl, n);
+        buf[n] = 0;
+        int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
+        if (sscanf(buf, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) < 5) continue;
+        struct tm tmv;
+        memset(&tmv, 0, sizeof tmv);
+        tmv.tm_year = y - 1900;
+        tmv.tm_mon = mo - 1;
+        tmv.tm_mday = d;
+        tmv.tm_hour = h;
+        tmv.tm_min = mi;
+        tmv.tm_sec = s;
+        time_t tt = mktime(&tmv);
+        if (tt > 0) {
+            *out = tt;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 行内 @est(30m) / @est(1h30m) / @est(90)，返回分钟；没有或为 0 返回 0 */
+static int line_est_min(const char *p, size_t len) {
+    for (size_t i = 0; i + 6 <= len; i++) {
+        if (p[i] != '@' || memcmp(p + i, "@est(", 5) != 0) continue;
+        const char *s = p + i + 5;
+        const char *e = memchr(s, ')', len - (i + 5));
+        if (!e) continue;
+        int total = 0, any = 0;
+        while (s < e) {
+            while (s < e && !(*s >= '0' && *s <= '9')) s++;
+            if (s >= e) break;
+            int v = 0;
+            while (s < e && *s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+            char u = s < e ? *s : 0;
+            if (u == 'h' || u == 'H') { total += v * 60; s++; }
+            else if (u == 'm' || u == 'M') { total += v; s++; }
+            else total += v;                 /* 纯数字按分钟 */
+            any = 1;
+        }
+        return any ? total : 0;
+    }
+    return 0;
+}
+
 static void analyse_body(const char *body, size_t len, tp_note *n) {
     n->title[0] = 0;
     n->preview[0] = 0;
@@ -250,6 +303,7 @@ static void analyse_body(const char *body, size_t len, tp_note *n) {
     n->tag_count = 0;
     n->due_today = false;
     n->overdue = false;
+    n->est_over = false;
 
     const char *end = body + len;
     const char *p = body;
@@ -275,6 +329,14 @@ static void analyse_body(const char *body, size_t len, tp_note *n) {
             int today = today_ymd();
             if (ymd < today) n->overdue = true;
             else if (ymd == today) n->due_today = true;
+        }
+        /* 同一行有 @started 与 @est，且已用超过预计 → 超时 */
+        int est = open_task ? line_est_min(p, ln) : 0;
+        if (est > 0) {
+            time_t st = 0;
+            if (line_stamp(p, ln, "@started(", &st) &&
+                (long long)time(NULL) - (long long)st > (long long)est * 60)
+                n->est_over = true;
         }
 
         scan_line_tags(p, ln, n);
@@ -1475,25 +1537,40 @@ int tp_archive_done(char *buf, size_t cap) {
     return count;
 }
 
-bool tp_started_elapsed(const char *body, char *out, size_t cap) {
+bool tp_timing_get(const char *body, tp_timing *t) {
+    if (!t) return false;
+    memset(t, 0, sizeof *t);
+    if (!body) return false;
+
     const char *p = strstr(body, "@started(");
     if (!p) return false;
-    int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
-    if (sscanf(p + 9, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) < 5) return false;
-    struct tm tmv;
-    memset(&tmv, 0, sizeof tmv);
-    tmv.tm_year = y - 1900;
-    tmv.tm_mon = mo - 1;
-    tmv.tm_mday = d;
-    tmv.tm_hour = h;
-    tmv.tm_min = mi;
-    tmv.tm_sec = s;
-    time_t start = mktime(&tmv);
-    if (start <= 0) return false;
+    time_t start = 0;
+    if (!line_stamp(p, strlen(p), "@started(", &start)) return false;
+
     long long secs = (long long)time(NULL) - (long long)start;
     if (secs < 0) secs = 0;
+    t->active = true;
+    t->elapsed_sec = secs > 2147483647LL ? 2147483647 : (int)secs;
+
+    /* 预计耗时取同一行（@started 所在行）的 @est */
+    const char *eol = strchr(p, '\n');
+    size_t ll = eol ? (size_t)(eol - p) : strlen(p);
+    int est = line_est_min(p, ll);
+    if (est > 0) {
+        t->has_est = true;
+        t->est_min = est;
+        t->eta_sec = (long long)start + (long long)est * 60;
+        t->over = secs > (long long)est * 60;
+    }
+    return true;
+}
+
+bool tp_started_elapsed(const char *body, char *out, size_t cap) {
+    tp_timing tm;
+    if (!tp_timing_get(body, &tm)) return false;
+    long long s = tm.elapsed_sec;
     snprintf(out, cap, "\xE2\x8F\xB1 %02lld:%02lld:%02lld",
-             secs / 3600, (secs / 60) % 60, secs % 60);
+             s / 3600, (s / 60) % 60, s % 60);
     return true;
 }
 

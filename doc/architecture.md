@@ -119,6 +119,7 @@ graph LR
 | 窗口位置/大小 | `state/windows/<key>.ini`（不进 md） |
 | 标签 `#tag` | **不存**，扫描正文时提取（`scan_line_tags`），列表汇总去重后做 chips |
 | 截止日期 `@due(…)` | **不存**，扫描未完成任务行时判定今日 / 逾期（`line_due` / `today_ymd`） |
+| 预计耗时 `@est(…)` | **不存**，计时或扫描时解析（`line_est_min`）；预计完成 = `@started` + est（`tp_timing_get`） |
 | 桌面贴纸 | front matter `sticker: true`；窗口半透明 / 不抢焦点是运行时效果 |
 | 标题 / 预览 / 待办计数 | **不存**，每次扫描正文实时算（`analyse_body`） |
 | 任务状态 | 正文行首符号：`☐ ☑ ✘` 或 `- [ ] - [x] - [-]` |
