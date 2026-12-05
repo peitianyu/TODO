@@ -215,6 +215,20 @@ int main(void) {
     tp_store_reload(&a);
     assert(!a.items[0].sticker);
 
+    /* 窗口透明度：写 opacity: N，回到 100 时把那一行删掉 */
+    assert(tp_set_opacity(&a, 0, 70));
+    const char *op_md = read_all_text(a.items[0].path);
+    assert(op_md && strstr(op_md, "opacity: 70"));
+    assert(op_md && strstr(op_md, "pinned: true"));   /* 别的行不受影响 */
+    tp_store_reload(&a);
+    assert(a.items[0].opacity == 70);
+    assert(tp_set_opacity(&a, 0, 100));
+    assert(a.items[0].opacity == 0);
+    const char *op_md2 = read_all_text(a.items[0].path);
+    assert(op_md2 && !strstr(op_md2, "opacity:"));
+    tp_store_reload(&a);
+    assert(a.items[0].opacity == 0);
+
     assert(tp_archive_note(&a, 0, "工作"));
     assert(a.count == 1);                           /* 主列表少一条 */
     assert(tp_count_archived(&a) == 1);

@@ -28,6 +28,8 @@ Linux / WSL 用 `./build.sh lib|dev|release|test|shot|check|clean`，默认同�
 .\scripts\test-help.ps1 -Mode click  # 点底栏 ? 打开面板
 .\scripts\test-help.ps1 -Mode wheel  # 面板内滚轮滚动（键盘面板超过一屏）
 .\scripts\test-help.ps1 -Mode f1 -List   # 列表窗口的 F1 面板
+.\scripts\test-opacity.ps1            # 真实按 Alt+O 循环透明度：读回分层 alpha + 屏幕截图
+.\scripts\test-opacity.ps1            # 真实按 Alt+O 循环透明度：读回分层 alpha + 屏幕截图
 .\scripts\verify.ps1                 # 逐项功能验证（每条都开真实窗口 + 真实输入）
 .\scripts\hammer.ps1 -Loops 20       # 反复悬停/右键/点菜单压测，崩溃时打印 gdb 栈
 .\scripts\release.ps1 -Version 1.1.0 -NotesFile notes.md   # 打包 → 打 tag → 建 Release → 上传 exe + zip

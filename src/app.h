@@ -46,6 +46,7 @@ typedef struct {
     bool overdue;                     /* 有未完成任务已过期 */
     bool est_over;                    /* 有计时中的任务超过预计耗时 */
     bool sticker;                     /* 桌面贴纸形态（存 front matter 的 sticker） */
+    int  opacity;                     /* 窗口透明度百分比（0 = 没设，按 100 算） */
 } tp_note;
 
 typedef struct {
@@ -140,6 +141,8 @@ bool tp_set_color(tp_app *a, int index, int color);
 bool tp_set_pinned(tp_app *a, int index, bool pinned);
 bool tp_set_ontop(tp_app *a, int index, bool ontop);
 bool tp_set_sticker(tp_app *a, int index, bool on);
+/* 窗口透明度：pct 1..100，100 或 0 = 不透明（front matter 里删掉 opacity 行） */
+bool tp_set_opacity(tp_app *a, int index, int pct);
 bool tp_toggle_box_line(char *buf, int line_no, int *caret);
 bool tp_add_task_after(char *buf, size_t cap, int line_no, int *caret);
 int  tp_title_line(const char *body);
@@ -198,6 +201,7 @@ void tp_spawn_note_path(const char *path);
 void tp_close_window(void);
 void tp_set_topmost(bool on);
 void tp_apply_sticker(bool on);      /* 贴纸窗口：半透明 + 总在最上 + 不抢焦点 + 啻边 */
+void tp_apply_opacity(int pct);      /* 窗口透明度（贴纸默认 92，设了就听 pct） */
 void tp_focus_list_window(void);
 void tp_ui_request_caret(int line, int col);
 

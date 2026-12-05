@@ -19,8 +19,7 @@
 #include <windows.h>
 #include <shellapi.h>
 static HWND g_self_hwnd;
-static bool g_sticker;          /* 贴纸形态：影响拖拽带与咬边吸附 */
-static HICON g_tray_icon;
+static bool g_sticker;          /* 贴纸形态：影响拖拽带与咬边吸附 */static int  g_opacity;          /* 当前便签的透明度百分比（0 = 没设） */static HICON g_tray_icon;
 static bool g_tray_added;       /* 列表进程常驻托盘 */
 static bool g_quit;             /* 托盘菜单「退出」：允许真的关窗 */
 #define TP_WM_TRAY   (WM_APP + 1)
@@ -338,6 +337,30 @@ void tp_set_topmost(bool on) {
 #endif
 }
 
+/* 窗口透明度：pct 是当前便签的百分比（0/100 = 不透明）。贴纸不另设时默认 92。
+ * 分层窗口（WS_EX_LAYERED）只在需要时挂上，否则普通窗口保持系统默认。 */
+void tp_apply_opacity(int pct) {
+    if (pct < 20) pct = 0;          /* 没设或太淡（太淡就点不到了） */
+    if (pct > 100) pct = 100;
+    g_opacity = pct;                /* 记住当前值，贴纸切换时回用 */
+#ifdef _WIN32
+    if (!g_self_hwnd) return;
+    LONG_PTR ex = GetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE);
+    bool custom = pct > 0 && pct < 100;
+    int alpha = custom ? pct * 255 / 100 : (g_sticker ? 236 : 255);
+    bool layered = custom || g_sticker;
+    if (layered) {
+        SetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(g_self_hwnd, 0, (BYTE)alpha, LWA_ALPHA);
+    } else {
+        SetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        SetLayeredWindowAttributes(g_self_hwnd, 0, 255, LWA_ALPHA);
+    }
+#else
+    (void)pct;
+#endif
+}
+
 /* 桌面贴纸：半透明 + 总在最上 + 不抢焦点（点它不激活）；关掉时恢复普通窗口 */
 void tp_apply_sticker(bool on) {
 #ifdef _WIN32
@@ -346,16 +369,15 @@ void tp_apply_sticker(bool on) {
     if (on) {
         g_sticker = true;
         SetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_NOACTIVATE);
-        SetLayeredWindowAttributes(g_self_hwnd, 0, 236, LWA_ALPHA);   /* 约 92% 不透明 */
         SetWindowPos(g_self_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     } else {
         g_sticker = false;
         SetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE, ex & ~(WS_EX_LAYERED | WS_EX_NOACTIVATE));
-        SetLayeredWindowAttributes(g_self_hwnd, 0, 255, LWA_ALPHA);
         SetWindowPos(g_self_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+    tp_apply_opacity(g_opacity);   /* 贴纸默认 92%，用户设过的透明度优先 */
 #else
     (void)on;
 #endif
@@ -540,6 +562,7 @@ int main(int argc, char **argv) {
     }
     if (note_mode) hook_window(g_self_hwnd, note_path);
     if (note_mode && app.items[0].sticker) tp_apply_sticker(true);   /* 上次是贴纸，开窗就贴上 */
+    if (note_mode) tp_apply_opacity(app.items[0].opacity);           /* 上次的透明度 */
     if (!note_mode && !shot && g_self_hwnd) {
         /* 列表常驻托盘 + 全局热键：只负责「打开列表」，不新建 */
         tray_add(g_self_hwnd);

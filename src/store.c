@@ -61,11 +61,12 @@ static size_t line_len(const char *p) {
 
 /* 返回正文起点；front_len 是 front matter 的字节数（0 表示没有）。 */
 static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned, bool *ontop,
-                          bool *sticker, size_t *front_len) {
+                          bool *sticker, int *opacity, size_t *front_len) {
     *color = TP_YELLOW;
     if (pinned) *pinned = false;
     if (ontop) *ontop = false;
     if (sticker) *sticker = false;
+    if (opacity) *opacity = 0;
     *front_len = 0;
 
     size_t bom = 0;
@@ -118,6 +119,14 @@ static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned,
             while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
             if (vl >= 4 && (strncmp(v, "true", 4) == 0 || strncmp(v, "yes", 3) == 0 || v[0] == '1'))
                 *sticker = true;
+        }
+        if (opacity && n > 8 && strncmp(p, "opacity:", 8) == 0) {
+            const char *v = p + 8;
+            size_t vl = n - 8;
+            while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
+            int pct = 0;
+            for (size_t i = 0; i < vl && v[i] >= '0' && v[i] <= '9'; i++) pct = pct * 10 + (v[i] - '0');
+            if (pct >= 20 && pct <= 100) *opacity = pct;   /* 太淡就没法点了，下限 20 */
         }
         p = line_next(p);
     }
@@ -471,11 +480,13 @@ static void read_meta(const char *path, tp_note *n) {
     size_t fl = 0;
     int color = TP_YELLOW;
     bool pinned = false, ontop = false, sticker = false;
-    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &fl);
+    int opacity = 0;
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity, &fl);
     n->color = color;
     n->pinned = pinned;
     n->ontop = ontop;
     n->sticker = sticker;
+    n->opacity = opacity;
     analyse_body(buf + body_off, len - body_off, n);
     free(buf);
 }
@@ -898,7 +909,8 @@ bool tp_load_body(tp_app *a, int index) {
     size_t fl = 0;
     int color = n->color;
     bool pinned = n->pinned, ontop = a->ontop, sticker = n->sticker;
-    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &fl);
+    int opacity = 0;
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity, &fl);
 
     if (fl > 0 && fl < sizeof a->front) {
         memcpy(a->front, buf, fl);
@@ -917,6 +929,7 @@ bool tp_load_body(tp_app *a, int index) {
     n->color = color;
     n->pinned = pinned;
     n->ontop = ontop;
+    n->opacity = opacity;
     a->ontop = ontop;
     a->editor_index = index;
     snprintf(a->editor_name, sizeof a->editor_name, "%s", n->name);
@@ -1186,7 +1199,7 @@ bool tp_set_color(tp_app *a, int index, int color) {
 
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, &fl);
 
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
@@ -1243,6 +1256,81 @@ static void front_apply_flag(char *front, size_t cap, const char *key, bool on) 
     snprintf(front, cap, "%s", out);
 }
 
+/* front matter 里写一行 `key: value`；value <= 0 时删掉这一行（其它行原样保留）。 */
+static void front_apply_kv(char *front, size_t cap, const char *key, int value) {
+    size_t kl = strlen(key);
+    char line[64];
+    int ll = snprintf(line, sizeof line, "%s: %d\n", key, value);
+    if (!front[0]) {
+        if (value <= 0) return;
+        snprintf(front, cap, "---\ncolor: yellow\n%s---\n", line);
+        return;
+    }
+    char out[TP_FRONT_CAP];
+    size_t o = 0;
+    bool had = false;
+    const char *p = front;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p + 1) : strlen(p);
+        size_t ln = len;
+        while (ln && (p[ln - 1] == '\n' || p[ln - 1] == '\r')) ln--;
+        if (ln > kl && strncmp(p, key, kl) == 0 && p[kl] == ':') {
+            had = true;
+            if (value > 0 && ll > 0 && o + (size_t)ll < sizeof out) {
+                memcpy(out + o, line, (size_t)ll);
+                o += (size_t)ll;
+            }
+        } else if (o + len < sizeof out) {
+            memcpy(out + o, p, len);
+            o += len;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    out[o] = 0;
+    if (!had && value > 0) {   /* 新加一行，放在开头 --- 之后 */
+        const char *nl = strchr(out, '\n');
+        if (nl) {
+            snprintf(front, cap, "%.*s%s%s", (int)(nl - out + 1), out, line, nl + 1);
+            return;
+        }
+    }
+    snprintf(front, cap, "%s", out);
+}
+
+/* 窗口透明度：1..99 写进 front matter，>=100 就把那行删掉（等于默认不透明） */
+bool tp_set_opacity(tp_app *a, int index, int pct) {
+    if (index < 0 || index >= a->count) return false;
+    if (pct > 100) pct = 100;
+    if (pct < 0) pct = 0;
+    tp_note *n = &a->items[index];
+    n->opacity = pct >= 100 ? 0 : pct;
+
+    if (a->editor_open && index == a->editor_index) {
+        front_apply_kv(a->front, sizeof a->front, "opacity", n->opacity);
+        return tp_save_body(a);      /* 立即落盘，重开后仍生效 */
+    }
+
+    size_t len = 0;
+    char *buf = read_file(n->path, &len);
+    if (!buf) return false;
+    size_t fl = 0;
+    int old = 0;
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, &fl);
+    char front[TP_FRONT_CAP];
+    if (fl > 0 && fl < sizeof front) {
+        memcpy(front, buf, fl);
+        front[fl] = 0;
+    } else {
+        front[0] = 0;
+    }
+    front_apply_kv(front, sizeof front, "opacity", n->opacity);
+    bool ok = write_note_file(n->path, front, buf + off);
+    free(buf);
+    return ok;
+}
+
 /* 写一个 front matter 标记：pinned（列表排序）/ ontop（窗口钉住）/ sticker（桌面贴纸） */
 static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
     if (index < 0 || index >= a->count) return false;
@@ -1261,7 +1349,7 @@ static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
     if (!buf) return false;
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, &fl);
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
         memcpy(front, buf, fl);
