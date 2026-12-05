@@ -75,6 +75,10 @@ typedef struct {
 
     bool confirm_delete;
     int  pending_delete;
+    /* 删除可撤销：只保留最近一次，5 秒内把文件从 trash 移回原位 */
+    char undo_src[TP_PATH_CAP];       /* 原路径 */
+    char undo_dst[TP_PATH_CAP];       /* 实际移到 trash 的路径（重名时带时间戳） */
+    double undo_until;                /* 截止时刻（time(NULL) 的秒数） */
     int  force_hover;                 /* 截图/测试用：强制悬停某张卡片 */
     cui_rect card_rect[TP_MAX_NOTES]; /* 上一帧卡片矩形，用于悬停判定 */
 } tp_app;
@@ -89,6 +93,8 @@ bool tp_save_body(tp_app *a);
 bool tp_create_note(tp_app *a, char *out, size_t cap);
 int  tp_find_note(tp_app *a, const char *name);
 bool tp_delete_note(tp_app *a, int index);
+/* 撤销最近一次删除：把文件从 trash 移回原位；原位已被占用则不覆盖 */
+bool tp_undo_delete(tp_app *a);
 /* 归档到 notes/archive/<cat>（cat 为空=未分类，目录不存在就建） */
 bool tp_archive_note(tp_app *a, int index, const char *cat);
 bool tp_unarchive_note(tp_app *a, int index);

@@ -717,10 +717,41 @@ bool tp_delete_note(tp_app *a, int index) {
     const char *target = file_mtime(dst, &mt) ? alt : dst;
     if (rename(src, target) != 0) return false;
 
+    /* 记下这次移动：5 秒内可以反向 rename 撤销（trash 里同名时 target 带时间戳） */
+    snprintf(a->undo_src, sizeof a->undo_src, "%s", src);
+    snprintf(a->undo_dst, sizeof a->undo_dst, "%s", target);
+    a->undo_until = (double)time(NULL) + 5.0;
+
     if (a->editor_open && strcmp(a->items[index].name, a->editor_name) == 0)
         a->editor_open = false;
     a->dirty = false;
     tp_store_reload(a);
+    return true;
+}
+
+bool tp_undo_delete(tp_app *a) {
+    if (!a->undo_src[0] || !a->undo_dst[0]) return false;
+
+    char name[96];
+    const char *s1 = strrchr(a->undo_src, '/');
+    const char *s2 = strrchr(a->undo_src, '\\');
+    const char *base = s1 > s2 ? s1 : s2;
+    snprintf(name, sizeof name, "%.95s", base ? base + 1 : a->undo_src);
+
+    /* 原位被新文件占了就不覆盖，放弃撤销 */
+    if (file_mtime(a->undo_src, NULL)) {
+        a->undo_src[0] = 0;
+        a->undo_dst[0] = 0;
+        a->undo_until = 0;
+        return false;
+    }
+    if (rename(a->undo_dst, a->undo_src) != 0) return false;
+
+    a->undo_src[0] = 0;
+    a->undo_dst[0] = 0;
+    a->undo_until = 0;
+    tp_store_reload(a);
+    a->selected = tp_find_note(a, name);   /* 恢复后仍选着这一条 */
     return true;
 }
 

@@ -63,6 +63,15 @@ int main(void) {
     assert(tp_delete_note(&a, 0));
     assert(a.count == 0);
 
+    /* 删除可撤销：文件从 trash 移回原位，颜色等随之回来，只保留最近一次 */
+    assert(tp_undo_delete(&a));
+    assert(a.count == 1);
+    assert(a.items[0].color == TP_BLUE);
+    assert(a.selected == 0);
+    assert(!tp_undo_delete(&a));                    /* 已经用掉了 */
+    assert(tp_delete_note(&a, 0));
+    assert(a.count == 0);
+
     /* 置顶排序 / 归档 / 还原 */
     char n1[TP_PATH_CAP], n2[TP_PATH_CAP];
     assert(tp_create_note(&a, n1, sizeof n1));

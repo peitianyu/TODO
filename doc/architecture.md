@@ -202,7 +202,7 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 |---|---|---|
 | 归档到分类 | `tp_archive_note` → `move_note`（`rename`） | 分类目录不存在就建；reload |
 | 还原 | `tp_unarchive_note` → 移到 `notes/` | reload |
-| 删除 | `tp_delete_note` → `rename` 到 `trash/` | 同名加时间戳；reload |
+| 删除 | `tp_delete_note` → `rename` 到 `trash/` | 记下 `undo_src` / `undo_dst`；5 秒内 `tp_undo_delete` 反向 `rename` 回来（原位被占则不覆盖）；reload |
 | 置顶 | `tp_set_pinned` → 改写 front matter `pinned:` | 文件重写，不 reload（由调用方 reload） |
 | 钉住 | `tp_set_ontop` → 改写 `ontop:` + `SetWindowPos` | 仅便签窗口 |
 | 改色 | `tp_set_color` → 改写 front matter `color:` | 若正是打开的便签，走内存 `front` + 立即保存 |

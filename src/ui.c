@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -209,6 +210,12 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         a->need_reload = false;
         tp_store_reload(a);
     }
+    /* 删除的撤销窗口过期：底栏恢复统计文字，文件就留在 trash 里 */
+    if (a->undo_dst[0] && (double)time(NULL) > a->undo_until) {
+        a->undo_src[0] = 0;
+        a->undo_dst[0] = 0;
+        a->undo_until = 0;
+    }
 
     /* 可见（匹配搜索）的便签下标：键盘导航和绘制共用一份，数组顺序即上下键顺序 */
     int vis[TP_MAX_NOTES];
@@ -412,8 +419,17 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         cui_row(ui, .width = CUI_FILL, .pad_x = 16, .pad_y = 10, .gap = 8, .align = CUI_ALIGN_CENTER) {
             char info[96];
             int arc = tp_count_archived(a);
-            snprintf(info, sizeof info, "%d 条%s", a->count, a->show_archive ? "归档便签" : "便签");
-            cui_text(ui, info, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true, .width = CUI_FILL);
+            if (a->undo_dst[0]) {
+                /* 删除后的 5 秒撤销窗口：左侧统计文字临时让位 */
+                cui_text(ui, "已移到回收站", .size = 11, .color = CUI_COLOR_TEXT_MUTED,
+                         .nowrap = true, .width = CUI_FILL);
+                if (cui_button(ui, "撤销", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    tp_undo_delete(a);
+            } else {
+                snprintf(info, sizeof info, "%d 条%s", a->count, a->show_archive ? "归档便签" : "便签");
+                cui_text(ui, info, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true,
+                         .width = CUI_FILL);
+            }
             char arc_label[32];
             snprintf(arc_label, sizeof arc_label, a->show_archive ? "返回便签" : "归档 %d", arc);
             if (cui_button(ui, arc_label, .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
