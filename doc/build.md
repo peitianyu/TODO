@@ -39,6 +39,7 @@ bin\
 ├─ notes\          每张便签一个 .md
 │  ├─ archive\     归档的便签（列表底栏「归档 N」查看）
 │  └─ assets\      粘贴进来的图片
+├─ state\windows\  窗口位置与大小（每个窗口一个 .ini，不进便签文件）
 └─ trash\          删除的便签
 ```
 

@@ -3,6 +3,7 @@
 #define TP_APP_H
 
 #include <cui/cui.h>
+#include <cui/cui_app.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -132,6 +133,11 @@ const cui_color *tp_palette(void);
 const char *tp_color_name(int c);
 bool tp_note_matches(const tp_note *n, const char *q);
 void tp_format_date(long long mtime, char *out, size_t cap);
+
+/* ---- window.c ---- */
+/* 窗口位置/大小记忆：<root>/state/windows/<key>.ini，每个窗口一份，不进便签 md */
+bool tp_window_placement_load(const char *root, const char *key, cui_window_placement *out);
+bool tp_window_placement_save(const char *root, const char *key, const cui_window_placement *p);
 
 /* ---- ui.c ---- */
 void tp_ui_list(cui_ctx *ui, tp_app *a);

@@ -311,10 +311,24 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    /* 窗口位置记忆：列表与每条便签各存一份，key 不同，进程同时退出也不会互相覆盖 */
+    char wkey[128];
+    if (note_mode) {
+        const char *s1 = strrchr(note_path, '/');
+        const char *s2 = strrchr(note_path, '\\');
+        const char *base = s1 > s2 ? s1 : s2;
+        snprintf(wkey, sizeof wkey, "note-%.100s", base ? base + 1 : note_path);
+    } else {
+        snprintf(wkey, sizeof wkey, "list");
+    }
+    cui_window_placement place;
+    bool have_place = !shot && tp_window_placement_load(app.root, wkey, &place);
+
     cui_app *win = cui_app_create(&(cui_app_desc){
         .title = note_mode && app.items[0].title[0] ? app.items[0].title : "便签",
         .width = note_mode ? 380 : 420,
         .height = note_mode ? 420 : 700,
+        .placement = have_place ? &place : NULL,
         .custom_title_bar = true,
         .hidden = shot != NULL,
         .continuous = shot != NULL,
@@ -359,6 +373,8 @@ int main(int argc, char **argv) {
 
     int drawn = 0;
     char last_title[240] = "";
+    cui_window_placement last_place;
+    bool have_last_place = false;
     while (cui_app_frame(win)) {
         if (note_mode) {
             char t[240];
@@ -371,6 +387,14 @@ int main(int argc, char **argv) {
             tp_ui_note(ui, &app);
         } else {
             tp_ui_list(ui, &app);
+        }
+        /* 每帧记下当前 placement；关窗后窗口已销毁，那时再查就拿不到了 */
+        if (!shot) {
+            cui_window_placement pl;
+            if (cui_app_placement(win, &pl) && pl.width >= 200 && pl.height >= 150) {
+                last_place = pl;
+                have_last_place = true;
+            }
         }
         if (shot && ++drawn >= frames) break;
 #ifdef _WIN32
@@ -395,6 +419,9 @@ int main(int argc, char **argv) {
 
     /* 关窗时兜底保存 */
     if (app.dirty) tp_save_body(&app);
+
+    /* 窗口位置与大小（用运行中最后一帧的 placement） */
+    if (!shot && have_last_place) tp_window_placement_save(app.root, wkey, &last_place);
 
     if (shot) {
         const cui_draw_data *dd = cui_get_draw_data(ui);

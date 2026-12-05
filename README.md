@@ -23,6 +23,7 @@ todo/
 │  ├─ ui.c              列表与便签界面
 │  ├─ store.c           便签文件读写（Markdown + front matter）
 │  ├─ image.c           粘贴图片落盘
+│  ├─ window.c          窗口位置/大小记忆（state\windows）
 │  ├─ app.h             共享类型与内部接口
 │  └─ app.rc app.ico    图标资源（由 scripts/make-icon.ps1 生成）
 ├─ tests/test_store.c   文件层回归测试

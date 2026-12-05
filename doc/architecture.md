@@ -39,6 +39,7 @@ graph TD
 | `src/ui.c` | 518 | 列表界面、便签界面、快捷键分发、右键菜单动作、删除/新建分类对话框 |
 | `src/store.c` | 1326 | 目录扫描、front matter 解析/改写、原子保存、文件移动、**以及 Markdown 文本变换** |
 | `src/image.c` | 103 | 剪贴板 CF_DIB → PNG，`assets/` 唯一路径 |
+| `src/window.c` | 111 | 窗口位置/大小记忆：`state/windows/<key>.ini`，每个窗口一份 |
 | `tests/test_store.c` | 221 | 文件层回归（新建/保存/重读/改色/删除） |
 
 ## 3. 进程与窗口模型
@@ -105,6 +106,9 @@ graph LR
 │  └─ assets\*.png              粘贴的图片
 └─ trash\*.md                   删除（同名冲突时加 .<时间戳>）
 ```
+
+界面状态不进便签文件：窗口位置/大小存在 `<root>/state/windows/<key>.ini`（列表 `list`，
+便签 `note-<文件名>`），按 key 分文件，多个进程同时退出也不会互相覆盖。
 
 | 信息 | 存在哪 |
 |---|---|
