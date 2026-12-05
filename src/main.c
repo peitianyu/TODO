@@ -17,8 +17,17 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 static HWND g_self_hwnd;
 static bool g_sticker;          /* 贴纸形态：影响拖拽带与咬边吸附 */
+static HICON g_tray_icon;
+static bool g_tray_added;       /* 列表进程常驻托盘 */
+static bool g_quit;             /* 托盘菜单「退出」：允许真的关窗 */
+#define TP_WM_TRAY   (WM_APP + 1)
+#define TP_HOTKEY_ID 1
+#ifndef MOD_NOREPEAT
+#define MOD_NOREPEAT 0x4000
+#endif
 #endif
 
 /* CUI 内置字体不含中文与 ☐/☑，按顺序挂两份回退字体：中文用系统字体，符号用 DejaVu。 */
@@ -120,8 +129,82 @@ static int dpi_of(HWND h) {
     return d ? (int)d : 96;
 }
 
+/* 热键/托盘都走「把列表拿出来」这一条路；不新建便签 */
+static void show_list(HWND h) {
+    if (!h) return;
+    ShowWindow(h, SW_SHOW);
+    bring_to_front(h);
+}
+
+static void tray_add(HWND h) {
+    if (!h) return;
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof nid);
+    nid.cbSize = sizeof nid;
+    nid.hWnd = h;
+    nid.uID = 1;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = TP_WM_TRAY;
+    nid.hIcon = g_tray_icon ? g_tray_icon : LoadIconA(NULL, IDI_APPLICATION);
+    lstrcpynW(nid.szTip, L"Todo+ 便签（Ctrl+Alt+N）",
+              (int)(sizeof nid.szTip / sizeof nid.szTip[0]));
+    g_tray_added = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
+}
+
+static void tray_remove(HWND h) {
+    if (!h || !g_tray_added) return;
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof nid);
+    nid.cbSize = sizeof nid;
+    nid.hWnd = h;
+    nid.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    g_tray_added = false;
+}
+
+static void tray_menu(HWND h) {
+    POINT pt;
+    GetCursorPos(&pt);
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, 1, L"打开便签列表");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 2, L"退出");
+    SetForegroundWindow(h);   /* 不先设前台，点菜单外面不会消失 */
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, NULL);
+    PostMessageA(h, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    if (cmd == 1) {
+        show_list(h);
+    } else if (cmd == 2) {
+        g_quit = true;
+        PostMessageA(h, WM_CLOSE, 0, 0);
+    }
+}
+
 /* 拦截 WM_COPYDATA：别的实例来问「这条便签/列表是不是你」，是就自己跳到最前 */
 static LRESULT CALLBACK tp_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    /* 列表常驻托盘：关闭只是藏起来，真正退出走托盘菜单 */
+    if (msg == WM_CLOSE && !g_watch_path[0] && g_tray_added && !g_quit) {
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }
+    if (msg == WM_HOTKEY && wp == TP_HOTKEY_ID) {
+        show_list(hwnd);
+        return 0;
+    }
+    if (msg == TP_WM_TRAY) {
+        switch (LOWORD(lp)) {
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+            show_list(hwnd);
+            break;
+        case WM_RBUTTONUP:
+            tray_menu(hwnd);
+            break;
+        }
+        return 0;
+    }
     /* 贴纸没有标题栏：顶部一条窄带当拖拽区，右上角留给按钮 */
     if (msg == WM_NCHITTEST && g_sticker && lp) {
         LRESULT r = g_prev_wndproc ? CallWindowProcA(g_prev_wndproc, hwnd, msg, wp, lp)
@@ -191,7 +274,10 @@ static ask_state g_ask;
 
 static BOOL CALLBACK ask_proc(HWND hwnd, LPARAM lp) {
     (void)lp;
-    if (!IsWindowVisible(hwnd)) return TRUE;
+    /* 隐藏到托盘的列表/便签也要能被第二次启动唤起 */
+    if (!IsWindowVisible(hwnd) && !GetPropA(hwnd, "TodoPlusList") &&
+        !GetPropA(hwnd, "TodoPlusNote"))
+        return TRUE;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (!pid || pid == GetCurrentProcessId()) return TRUE;
@@ -430,6 +516,7 @@ int main(int argc, char **argv) {
                                          GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
         if (ico) SendMessageA(g_self_hwnd, WM_SETICON, ICON_BIG, (LPARAM)ico);
         if (ico_sm) SendMessageA(g_self_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)ico_sm);
+        g_tray_icon = ico;
     }
     if (!note_mode) {
         HWND hwnd = g_self_hwnd;
@@ -439,6 +526,12 @@ int main(int argc, char **argv) {
     }
     if (note_mode) hook_window(g_self_hwnd, note_path);
     if (note_mode && app.items[0].sticker) tp_apply_sticker(true);   /* 上次是贴纸，开窗就贴上 */
+    if (!note_mode && !shot && g_self_hwnd) {
+        /* 列表常驻托盘 + 全局热键：只负责「打开列表」，不新建 */
+        tray_add(g_self_hwnd);
+        if (!RegisterHotKey(g_self_hwnd, TP_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'N'))
+            fprintf(stderr, "热键 Ctrl+Alt+N 注册失败（可能被其他程序占用）\n");
+    }
 #endif
 
     if (!note_mode && open_index >= 0 && open_index < app.count) {
@@ -495,6 +588,14 @@ int main(int argc, char **argv) {
 
     /* 关窗时兜底保存 */
     if (app.dirty) tp_save_body(&app);
+
+    /* 列表进程退出：注销热键、拿掉托盘图标 */
+#ifdef _WIN32
+    if (!note_mode && !shot && g_self_hwnd) {
+        UnregisterHotKey(g_self_hwnd, TP_HOTKEY_ID);
+        tray_remove(g_self_hwnd);
+    }
+#endif
 
     /* 窗口位置与大小（用运行中最后一帧的 placement） */
     if (!shot && have_last_place) tp_window_placement_save(app.root, wkey, &last_place);

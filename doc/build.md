@@ -63,6 +63,9 @@ CUI 内嵌在 `third_party/cui/`，版本与升级步骤见 `third_party/cui/VEN
      光标、选区、点击命中、IME 候选窗锚点都用实测像素；纯 ASCII 行为不变。
    - 新增 `cui_code_editor_opts.bg` 与 `.no_chrome`：便签要整窗铺便签颜色、不要边框。
    - 新增 `.danger_lines` / `.danger_line_count`：按行号把整行文字画成危险色（超时任务行标红）。
+3. `src/cui_core.c` / `src/cui_widgets.c`
+   - 纯横向滚动区（分类/标签 chips）在**无纵向溢出**时，普通滚轮直接驱动横向滚动，
+     不再要求 Shift；有纵向溢出的区域行为不变。
 2. `third_party/cui/include/cui/cui.h`
    - `cui_code_editor_opts` 增加 `cui_color bg;`、`bool no_chrome;`、`bool rich;`、`const char *image_base;`
    - `rich` 是 Markdown 富文本模式：编辑器按行内样式绘制（粗体/删除线/行内代码/标题/

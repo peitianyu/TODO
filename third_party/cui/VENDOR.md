@@ -28,10 +28,11 @@
    - 新增 `cui_code_editor_opts.bg`、`.no_chrome`、`.rich`、`image_base` 的实现
      （`cui__md_scan`、`cui__ed_rich_line`、`ed_visual_line`／`ed_text_line_at`）。
    - 新增 `.danger_lines`、`.danger_line_count`：按 1 基行号把整行画成危险色（超时任务行标红）。
+2. `src/cui_core.c`、`src/cui_widgets.c`
+   - 只能横向滚的窄条（分类/标签 chips）：无纵向溢出时普通滚轮直接横向滚（不必 Shift）。
 2. `include/cui/cui.h`
    - `cui_code_editor_opts` 增加 `cui_color bg;`、`bool no_chrome;`、`bool rich;`、
      `const char *image_base;`、`const int *danger_lines;`、`int danger_line_count;`
-
 ## 怎么升级
 
 ```powershell

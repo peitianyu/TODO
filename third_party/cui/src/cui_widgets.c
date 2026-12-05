@@ -1211,7 +1211,8 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
     if (ui->scroll_target == id && (ui->scroll_dy != 0 || ui->scroll_dx != 0)) {
         float line = 44;
         float dy = ui->scroll_dy, dx = ui->scroll_dx;
-        bool sideways = (ui->mods & CUI_MOD_SHIFT) && horizontal && dx == 0;
+        bool sideways = horizontal && dx == 0 && max_x > 0 &&
+                        ((ui->mods & CUI_MOD_SHIFT) || max_y <= 0);
         if (sideways) { dx = dy; dy = 0; }
         if (dy != 0 && max_y > 0) {
             st->ty -= dy * line;

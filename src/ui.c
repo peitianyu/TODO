@@ -349,7 +349,10 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         if (a->view == TP_VIEW_NOTES &&
             (a->tag_count || a->due_today_count || a->overdue_count)) {
             cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_bottom = 10) {
-                cui_row(ui, .width = CUI_FILL, .gap = 6, .wrap = true) {
+                /* chips 多时横向滚（普通滚轮即可），不再换行铺出去 */
+                cui_scroll(ui, .id = "tag-strip", .width = CUI_FILL, .height = CUI_PX(36),
+                           .horizontal = true, .pad = 0, .gap = 0) {
+                cui_row(ui, .gap = 6, .align = CUI_ALIGN_CENTER) {
                     bool all = a->tag_filter[0] == 0 && a->due_filter == 0;
                     if (cui_chip(ui, "全部", &all) && all) {
                         a->tag_filter[0] = 0;
@@ -384,13 +387,16 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                         }
                     }
                 }
+                }
             }
         }
 
         /* 归档视图：按分类筛选（分类 = notes\archive\ 下的子目录） */
         if (a->view == TP_VIEW_ARCHIVE && a->cat_count) {
             cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_bottom = 10) {
-                cui_row(ui, .width = CUI_FILL, .gap = 6, .wrap = true) {
+                cui_scroll(ui, .id = "cat-strip", .width = CUI_FILL, .height = CUI_PX(36),
+                           .horizontal = true, .pad = 0, .gap = 0) {
+                cui_row(ui, .gap = 6, .align = CUI_ALIGN_CENTER) {
                     bool all = a->cat_filter == TP_CAT_ALL;
                     if (cui_chip(ui, "全部", &all) && all) {
                         a->cat_filter = TP_CAT_ALL;
@@ -410,6 +416,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                             a->need_reload = true;
                         }
                     }
+                }
                 }
             }
         }
@@ -465,6 +472,13 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                             }
                         } else {
                             cui_menu_label(ui, "归档到");
+                            /* 分类多时菜单会撑出窗口：给归档项一个限高、可滚动（滚轮）的区域 */
+                            int items = a->cat_count + 2;        /* + 未分类 + 新建分类… */
+                            float mh = (float)items * 32.0f;
+                            if (mh > 232.0f) mh = 232.0f;
+                            if (mh < 32.0f) mh = 32.0f;
+                            cui_scroll(ui, .id = "arc-menu", .width = CUI_FILL, .height = CUI_PX(mh),
+                                       .pad = 0, .gap = 0) {
                             for (int c = 0; c < a->cat_count; c++) {
                                 if (cui_menu_item(ui, a->cats[c], .icon = CUI_ICON_FOLDER)) {
                                     a->act_kind = TP_ACT_ARCHIVE;
@@ -482,6 +496,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                                          a->items[i].name);
                                 a->arc_new[0] = 0;
                                 a->arc_new_open = true;
+                            }
                             }
                         }
                         cui_menu_separator(ui);

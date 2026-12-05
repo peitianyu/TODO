@@ -832,6 +832,11 @@ static void cui__compute_hot(cui_ctx *ui) {
             cui_scroll_state *ss = cui_state(ui, h->id, sizeof *ss);
             bool can = (want_x && (h->flags & CUI_NF_SCROLL_X) && ss->content_w > ss->view_w + 0.5f) ||
                        (want_y && (h->flags & CUI_NF_SCROLL_Y) && ss->content_h > ss->view_h + 0.5f);
+            /* 只能横向滚的窄条（分类/标签 chips）：普通滚轮就横向滚，不再喂给外层 */
+            if (!can && !shift && ui->scroll_dx == 0 && ui->scroll_dy != 0 &&
+                (h->flags & CUI_NF_SCROLL_X) && ss->content_w > ss->view_w + 0.5f &&
+                !((h->flags & CUI_NF_SCROLL_Y) && ss->content_h > ss->view_h + 0.5f))
+                can = true;
             if (!ui->scroll_target || can) ui->scroll_target = h->id;
             fits = can || (!want_x && !want_y);
         }
