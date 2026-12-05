@@ -105,6 +105,8 @@ typedef struct {
 
 /* ---- store.c ---- */
 bool tp_store_init(tp_app *a);
+/* 逐级创建目录（支持多级路径）并确认最终目录存在 */
+bool tp_ensure_dir(const char *path);
 void tp_store_reload(tp_app *a);
 bool tp_load_body(tp_app *a, int index);
 bool tp_open_single(tp_app *a, const char *path);

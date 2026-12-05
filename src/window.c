@@ -43,16 +43,9 @@ static void state_path(char *out, size_t cap, const char *root, const char *key)
 }
 
 static void ensure_parent_dirs(const char *root) {
-    char d1[TP_PATH_CAP], d2[TP_PATH_CAP];
-    snprintf(d1, sizeof d1, "%.400s/state", root);
-    snprintf(d2, sizeof d2, "%.400s/windows", d1);
-#ifdef _WIN32
-    CreateDirectoryA(d1, NULL);
-    CreateDirectoryA(d2, NULL);
-#else
-    mkdir(d1, 0755);
-    mkdir(d2, 0755);
-#endif
+    char d2[TP_PATH_CAP];
+    snprintf(d2, sizeof d2, "%.400s/state/windows", root);
+    tp_ensure_dir(d2);
 }
 
 bool tp_window_placement_load(const char *root, const char *key, cui_window_placement *out) {

@@ -361,6 +361,33 @@ int main(void) {
     assert(strstr(eb, "@est(15m)") != NULL);
     assert(strstr(eb, "45m") == NULL);
 
+    /* 多级、尚不存在的目录也要能自己建 */
+#ifdef _WIN32
+    _putenv_s("TODOPLUS_DIR", "tp-test-tmp\\deep\\nested");
+#else
+    setenv("TODOPLUS_DIR", "/tmp/tp-test/deep/nested", 1);
+#endif
+    static tp_app b;   /* tp_app 很大（body 512KB + 卡片数组），放栈上会爆 */
+    assert(tp_store_init(&b));
+    char nb[TP_PATH_CAP];
+    assert(tp_create_note(&b, nb, sizeof nb));
+    FILE *bf = fopen(nb, "rb");
+    assert(bf != NULL);
+    if (bf) fclose(bf);
+
+    /* 运行中目录被删：下次扫描时自愈 */
+#ifdef _WIN32
+    int rc2 = system("rmdir /s /q tp-test-tmp\\deep\\nested\\notes");
+#else
+    int rc2 = system("rm -rf /tmp/tp-test/deep/nested/notes");
+#endif
+    (void)rc2;
+    tp_store_reload(&b);
+    assert(tp_create_note(&b, nb, sizeof nb));
+    bf = fopen(nb, "rb");
+    assert(bf != NULL);
+    if (bf) fclose(bf);
+
     puts("test_store: ok");
     return 0;
 }

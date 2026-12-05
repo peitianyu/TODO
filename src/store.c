@@ -686,6 +686,10 @@ static void collect_tags(tp_app *a) {
 }
 
 void tp_store_reload(tp_app *a) {
+    /* 目录被手工删掉 / 同步工具拿走时自己重建，不用重启 */
+    tp_ensure_dir(a->notes);
+    tp_ensure_dir(a->trash);
+    tp_ensure_dir(a->archive);
     a->count = 0;
     scan_subdirs(a);
     if (a->view == TP_VIEW_NOTES) {
@@ -717,15 +721,36 @@ void tp_store_reload(tp_app *a) {
     collect_tags(a);
 }
 
-static bool ensure_dir(const char *p) {
+/* 逐级创建目录（支持多级路径），返回最终目录是否存在 */
+bool tp_ensure_dir(const char *path) {
+    if (!path || !path[0]) return false;
+    char tmp[TP_PATH_CAP];
+    size_t n = strlen(path);
+    if (n >= sizeof tmp) n = sizeof tmp - 1;
+    memcpy(tmp, path, n);
+    tmp[n] = 0;
+
+    for (size_t i = 1; i <= n; i++) {
+        bool at_end = i == n;
+        if (!at_end && tmp[i] != '/' && tmp[i] != '\\') continue;
+        char sep = tmp[i];
+        tmp[i] = 0;
+        /* 盘符本身（C:）不能 CreateDirectory；UNC 前缀里的失败也无妨 */
+        bool skip = (i == 2 && tmp[1] == ':');
 #ifdef _WIN32
-    CreateDirectoryA(p, NULL);
-    DWORD attr = GetFileAttributesA(p);
-    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+        if (!skip) CreateDirectoryA(tmp, NULL);
 #else
-    mkdir(p, 0755);
+        if (!skip) mkdir(tmp, 0755);
+#endif
+        tmp[i] = sep;
+    }
+
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(path);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
     struct stat st;
-    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 #endif
 }
 
@@ -774,8 +799,8 @@ bool tp_store_init(tp_app *a) {
     snprintf(a->trash, sizeof a->trash, "%.480s/trash", a->root);
     snprintf(a->archive, sizeof a->archive, "%.480s/archive", a->notes);
 
-    if (!ensure_dir(a->root) || !ensure_dir(a->notes) || !ensure_dir(a->trash) ||
-        !ensure_dir(a->archive)) return false;
+    if (!tp_ensure_dir(a->root) || !tp_ensure_dir(a->notes) || !tp_ensure_dir(a->trash) ||
+        !tp_ensure_dir(a->archive)) return false;
 
     tp_store_reload(a);
     return true;
@@ -847,6 +872,7 @@ bool tp_open_single(tp_app *a, const char *path) {
         if (slash) *slash = 0;
     }
     snprintf(a->trash, sizeof a->trash, "%.500s/trash", a->root);
+    tp_ensure_dir(a->trash);
 
     long long mt = 0;
     if (file_mtime(n->path, &mt)) n->mtime = mt;
@@ -919,6 +945,7 @@ bool tp_save_body(tp_app *a) {
 
 /* 在 notes 目录里新建一条空便签；成功时把完整路径写入 out，不在本窗口打开。 */
 bool tp_create_note(tp_app *a, char *out, size_t cap) {
+    if (!tp_ensure_dir(a->notes)) return false;
     time_t t = time(NULL);
     struct tm tmv;
     local_time(t, &tmv);
@@ -1013,7 +1040,7 @@ bool tp_archive_note(tp_app *a, int index, const char *cat) {
         char nm[TP_CAT_LEN];
         name_from_utf8(cat, nm, sizeof nm);   /* 目录名用系统编码，界面传的是 UTF-8 */
         snprintf(dir, sizeof dir, "%.400s/%s", a->archive, nm);
-        ensure_dir(dir);                 /* 分类目录不存在就建 */
+        tp_ensure_dir(dir);              /* 分类目录不存在就建（archive 本身也可能被删） */
     } else {
         snprintf(dir, sizeof dir, "%s", a->archive);
     }

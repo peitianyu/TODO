@@ -113,6 +113,9 @@ graph LR
 界面状态不进便签文件：窗口位置/大小存在 `<root>/state/windows/<key>.ini`（列表 `list`，
 便签 `note-<文件名>`），按 key 分文件，多个进程同时退出也不会互相覆盖。
 
+`notes` / `trash` / `archive` / `state` 都由 `tp_ensure_dir` **逐级创建**（支持多级 `TODOPLUS_DIR`）；
+`tp_store_reload` 开头会再确保一次，所以运行中删掉目录也能在下一秒自愈。
+
 | 信息 | 存在哪 |
 |---|---|
 | 颜色 | front matter `color: yellow\|green\|pink\|purple\|blue\|gray` |

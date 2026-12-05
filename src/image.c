@@ -73,11 +73,7 @@ bool tp_save_clipboard_image(const char *path) { (void)path; return false; }
 bool tp_asset_path(tp_app *a, char *rel, size_t relcap, char *abs, size_t abscap) {
     char dir[TP_PATH_CAP];
     snprintf(dir, sizeof dir, "%.400s/assets", a->notes);
-#ifdef _WIN32
-    CreateDirectoryA(dir, NULL);
-#else
-    mkdir(dir, 0755);
-#endif
+    tp_ensure_dir(dir);
 
     time_t t = time(NULL);
     struct tm tmv;
