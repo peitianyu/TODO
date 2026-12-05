@@ -30,6 +30,7 @@ Linux / WSL 用 `./build.sh lib|dev|release|test|shot|check|clean`，默认同�
 .\scripts\test-help.ps1 -Mode f1 -List   # 列表窗口的 F1 面板
 .\scripts\verify.ps1                 # 逐项功能验证（每条都开真实窗口 + 真实输入）
 .\scripts\hammer.ps1 -Loops 20       # 反复悬停/右键/点菜单压测，崩溃时打印 gdb 栈
+.\scripts\release.ps1 -Version 1.1.0 -NotesFile notes.md   # 打包 → 打 tag → 建 Release → 上传 exe + zip
 ```
 
 > 这两个脚本走真实窗口：`--shot` 的窗口是隐藏的，收不到鼠标/键盘事件。
