@@ -245,6 +245,7 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 | `cui_code_editor` 的 `rich` 富文本模式 | 便签正文（行内样式、任务框、图片内联） |
 | `bg` / `no_chrome` 选项 | 便签整窗铺色、去掉编辑器边框 |
 | `read_only` 正文 | 贴纸形态只看不改 |
+| `danger_lines`（超时任务行整行标红） | `ui.c` 每帧用 `tp_over_lines` 算行号传给编辑器 |
 | `cui_window_placement`（逻辑尺寸 + 桌面坐标 + 最大化） | `main.c` 开窗时恢复、退出前保存 |
 | `cui_title_bar_hit_test` 的命中行为 | 贴纸无标题栏，拖拽带由 `WM_NCHITTEST` 自己补 |
 | 编辑器内部焦点 id：`make_id("body") ^ 0xED1B0D1u` | `ui.c` 开窗时把焦点塞进正文 |

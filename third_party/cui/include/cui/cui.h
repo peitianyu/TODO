@@ -1905,6 +1905,8 @@ typedef struct cui_code_editor_opts {
     bool no_chrome;            /* no border and no focus ring, for a note window that is all content */
     bool rich;                 /* markdown: draw inline styles, hide the * ** ~~ ` markers (the caret's line keeps them dim) */
     const char *image_base;    /* in rich mode, the folder that ![](path) paths are relative to (NULL: no inline images) */
+    const int *danger_lines;   /* 1-based text lines painted in the danger color (e.g. overtime tasks) */
+    int danger_line_count;     /* sorted ascending; 0: none */
     const cui_text_mark *marks;   /* ranges to highlight (search results, regex matches), sorted by start */
     int mark_count;            /* number of `marks` */
 } cui_code_editor_opts;

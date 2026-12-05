@@ -363,8 +363,37 @@ static void analyse_body(const char *body, size_t len, tp_note *n) {
     }
 }
 
-static char *read_file(const char *path, size_t *out_len) {
-    FILE *f = fopen(path, "rb");
+/* 超时的任务行号（1 基）：未完成 + 同行 @started/@est + 已用超过预计 */
+int tp_over_lines(const char *body, int *out, int cap) {
+    int n = 0, line = 1;
+    if (!body || !out || cap <= 0) return 0;
+    const char *p = body;
+    while (*p) {
+        size_t len = line_len(p);
+        size_t off = 0;
+        while (off < len && (p[off] == ' ' || p[off] == '\t')) off++;
+        const char *q = p + off;
+        size_t ql = len - off;
+        bool open_task = (ql >= 3 && memcmp(q, "\xE2\x98\x90", 3) == 0) ||
+                         (ql >= 5 && memcmp(q, "- [ ]", 5) == 0);
+        if (open_task) {
+            int est = line_est_min(p, len);
+            time_t st = 0;
+            if (est > 0 && line_stamp(p, len, "@started(", &st) &&
+                (long long)time(NULL) - (long long)st > (long long)est * 60) {
+                if (n < cap) out[n] = line;
+                n++;
+            }
+        }
+        const char *nl = strchr(p, '\n');
+        if (!nl) break;
+        p = nl + 1;
+        line++;
+    }
+    return n;
+}
+
+static char *read_file(const char *path, size_t *out_len) {    FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     long sz = ftell(f);

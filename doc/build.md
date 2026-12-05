@@ -62,6 +62,7 @@ CUI 内嵌在 `third_party/cui/`，版本与升级步骤见 `third_party/cui/VEN
      现在改为**按真实字形宽度测量**（`cui__ed_w` / `cui__ed_at_x`），
      光标、选区、点击命中、IME 候选窗锚点都用实测像素；纯 ASCII 行为不变。
    - 新增 `cui_code_editor_opts.bg` 与 `.no_chrome`：便签要整窗铺便签颜色、不要边框。
+   - 新增 `.danger_lines` / `.danger_line_count`：按行号把整行文字画成危险色（超时任务行标红）。
 2. `third_party/cui/include/cui/cui.h`
    - `cui_code_editor_opts` 增加 `cui_color bg;`、`bool no_chrome;`、`bool rich;`、`const char *image_base;`
    - `rich` 是 Markdown 富文本模式：编辑器按行内样式绘制（粗体/删除线/行内代码/标题/

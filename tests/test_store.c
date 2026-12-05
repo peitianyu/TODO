@@ -114,6 +114,20 @@ int main(void) {
     assert(!a.items[0].est_over);
     assert(tp_timing_get(a.body, &tm) && tm.est_min == 99999999 && !tm.over);
 
+    /* 超时看「同一任务行」的 @started+@est，不受前面别的任务的 @started 影响 */
+    snprintf(a.body, sizeof a.body,
+             "two tasks\n\xE2\x98\x91 done @started(2000-01-01T00:00:00)\n"
+             "\xE2\x98\x90 work @started(2000-01-01T00:00:00) @est(1m)\n");
+    a.dirty = true;
+    assert(tp_save_body(&a));
+    tp_store_reload(&a);
+    assert(a.items[0].est_over);
+
+    /* 正文标红用的行号：只有第 3 行超时 */
+    int over[8] = { 0 };
+    assert(tp_over_lines(a.body, over, 8) == 1);
+    assert(over[0] == 3);
+
     assert(tp_set_color(&a, 0, TP_BLUE));
     tp_store_reload(&a);
     assert(a.items[0].color == TP_BLUE);

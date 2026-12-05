@@ -606,7 +606,9 @@ typedef struct {
     cui_color colors[CUI__TK_COUNT];
     cui_color num, num_on, band, sel, match, match_edge, brk, brk_edge, caret, muted, line, bar;
     bool rich;                  /* Markdown 富文本模式：标记隐藏、行内样式绘制 */
-    cui_color md_fg, md_dim, md_code;
+    cui_color md_fg, md_dim, md_code, md_danger;
+    const int *danger_lines;    /* 1-based lines to paint in md_danger */
+    int danger_count;
     cui__ed_state *st;          /* 图片缓存所在的编辑器状态 */
     const char *image_base;
     int first_vis, caret_vis;   /* 换成“视觉行号”（图片要占多行） */
@@ -721,18 +723,19 @@ static int cui__md_scan(const char *s, int ls, int le, cui__mdr *out, int cap, c
 }
 
 static void cui__ed_rich_line(cui_ctx *ui, const cui__ed_paint *p, const char *s, int ls, int le,
-                              float x0, float y, bool caret_line, bool title, float fh) {
+                              float x0, float y, bool caret_line, bool title, float fh, bool danger) {
     cui__mdr runs[192];
     cui__md_prefix pf = { 0, 0, 0 };
     int n = cui__md_scan(s, ls, le, runs, 192, &pf);
     float x = x0;
+    cui_color base = danger ? p->md_danger : p->md_fg;
     /* 非当前行：把行首标记画成符号（任务框 / 项目符号 / 引用条） */
     if (pf.kind && !caret_line) {
         if (pf.kind == 4) {
             cui_draw_rect(ui, (cui_rect){ x0, y, 2, fh }, CUI_CORNERS(1), p->md_dim);
             x = x0 + 10;
         } else if (pf.kind == 1) {
-            cui__draw_text_line(ui, CUI_FONT_BODY, p->size, x0, y, p->md_fg, "\xE2\x80\xA2", 3, false);
+            cui__draw_text_line(ui, CUI_FONT_BODY, p->size, x0, y, base, "\xE2\x80\xA2", 3, false);
             x = x0 + 14;
         } else {
             const char *box = pf.kind == 5 ? "\xE2\x9C\x98" : pf.kind == 3 ? "\xE2\x98\x91" : "\xE2\x98\x90";
@@ -753,7 +756,7 @@ static void cui__ed_rich_line(cui_ctx *ui, const cui__ed_paint *p, const char *s
         float size = (st & MDR_HEAD) ? p->size * 1.26f : p->size;
         if (title) size = p->size * 1.7f;   /* 第一行是标题：更大更深 */
         cui_font font = (st & (MDR_HEAD | MDR_BOLD) || title) ? CUI_FONT_MEDIUM : CUI_FONT_BODY;
-        cui_color col = mark ? p->md_dim : p->md_fg;
+        cui_color col = mark ? p->md_dim : base;
         if (st & MDR_CODE) {
             font = CUI_FONT_MONO;
             cui_draw_rect(ui, (cui_rect){ x - 1, y - 1, w + 2, fh + 2 }, CUI_CORNERS(3), p->md_code);
@@ -879,7 +882,10 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
                                      p->brk, p->brk_edge, 1);
         /* text: tokenized up to the last column in view */
         if (p->rich) {
-            cui__ed_rich_line(ui, p, s, ls, le, x0, y + ty, line == p->caret_line, line == p->title_line, fh);
+            bool danger = false;
+            for (int m = 0; m < p->danger_count; m++)
+                if (p->danger_lines[m] == line + 1) { danger = true; break; }
+            cui__ed_rich_line(ui, p, s, ls, le, x0, y + ty, line == p->caret_line, line == p->title_line, fh, danger);
             /* 图片行：行内显示这张图，并把它多占的行算上 */
             char irel[192];
             if (p->image_base && ed_line_pick_image(s + ls, le - ls, irel, sizeof irel)) {
@@ -1600,6 +1606,13 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
             p->mark_colors[k] = cui_alpha(base, dark ? 0.34f : 0.26f);
         }
     }
+    if (f->o->danger_lines && f->o->danger_line_count > 0) {   /* 超时任务行：拷一份行号，绘制阶段还能用 */
+        int c = f->o->danger_line_count;
+        int *keep = cui__frame_alloc(ui, sizeof *keep * (size_t)c);
+        memcpy(keep, f->o->danger_lines, sizeof *keep * (size_t)c);
+        p->danger_lines = keep;
+        p->danger_count = c;
+    }
     cui__syntax_colors(ui, p->colors);
     cui_color fg = CUI_C(ui, FOREGROUND);
     cui_color acc = ui->accent == CUI_ACCENT_NEUTRAL ? cui_oklch(0.6f, 0.13f, 250, 1) : CUI_C(ui, ACCENT);
@@ -1620,6 +1633,7 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
     p->md_fg = fg;
     p->md_dim = cui_alpha(fg, 0.35f);
     p->md_code = cui_alpha(fg, 0.07f);
+    p->md_danger = CUI_C(ui, DANGER);
     /* the scrollbars show while scrolling, while hovered or held */
     bool recent = st->last_activity > 0 && ui->time - st->last_activity < 0.9;
     bool vb = f->over_vbar && (f->lr.hovered || st->bar_drag == 1), hb = f->over_hbar && (f->lr.hovered || st->bar_drag == 2);

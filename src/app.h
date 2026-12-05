@@ -149,6 +149,8 @@ typedef struct tp_timing {
     long long eta_sec;                /* 预计完成时刻（time_t 秒） */
 } tp_timing;
 bool tp_timing_get(const char *body, tp_timing *t);
+/* 超时的任务行号（1 基，最多 cap 个），返回个数；用于正文标红 */
+int  tp_over_lines(const char *body, int *out, int cap);
 /* Markdown 编辑：选区两侧插入包裹标记 / 给选中行加（去）前缀，*caret 返回新光标偏移 */
 bool tp_wrap_selection(char *buf, size_t cap, int cursor, int anchor, const char *open, const char *close,
                        int *caret);

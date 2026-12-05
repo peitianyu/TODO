@@ -66,10 +66,8 @@ static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected
                 if (n->pinned) cui_icon(ui, CUI_ICON_MAP_PIN, 12, INK_MUTED);
                 if (n->overdue)
                     cui_text(ui, "逾期", .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
-                else if (n->due_today)
+                if (n->due_today)
                     cui_text(ui, "今日", .size = 11, .color = CUI_COLOR_WARNING, .nowrap = true);
-                if (n->est_over)
-                    cui_text(ui, "超时", .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
                 if (a->view == TP_VIEW_ARCHIVE) {
                     cui_icon(ui, CUI_ICON_FOLDER, 12, INK_MUTED);
                     cui_text(ui, n->cat[0] ? n->cat : "未分类", .size = 11, .color = INK_MUTED, .nowrap = true);
@@ -147,18 +145,12 @@ static void note_dialog(cui_ctx *ui, tp_app *a, double now) {
             a->dirty_at = now;
         }
 
-        char elapsed[40];
-        bool timing = tp_started_elapsed(a->body, elapsed, sizeof elapsed);
-
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
             const char *status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
             cui_text(ui, status, .size = 11,
                      .color = a->save_failed ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_MUTED,
                      .nowrap = true, .width = CUI_FILL);
-            if (timing)
-                cui_text(ui, elapsed, .size = 11, .color = CUI_COLOR_SUCCESS, .nowrap = true);
-            else
-                cui_text(ui, "Ctrl+Enter · Alt+D/C/S", .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            cui_text(ui, "Ctrl+Enter \xC2\xB7 Alt+D/C/S/E", .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
         }
     }
 }
@@ -608,25 +600,6 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     a->editor_was_open = a->editor_open;
 }
 
-/* 预计完成时刻：同一天只显示时分，跨天带上日期 */
-static void fmt_eta(const tp_timing *tm, char *out, size_t cap) {
-    time_t eta = (time_t)tm->eta_sec;
-    time_t now = time(NULL);
-    struct tm et, nt, *p;
-    /* localtime 返回同一块静态缓冲：必须一次取一个并立刻拷走 */
-    p = localtime(&eta);
-    if (!p) { out[0] = 0; return; }
-    et = *p;
-    p = localtime(&now);
-    if (!p) { out[0] = 0; return; }
-    nt = *p;
-    if (et.tm_year == nt.tm_year && et.tm_yday == nt.tm_yday)
-        snprintf(out, cap, "\xC2\xB7 预计 %02d:%02d 完成", et.tm_hour, et.tm_min);
-    else
-        snprintf(out, cap, "\xC2\xB7 预计 %02d-%02d %02d:%02d", et.tm_mon + 1, et.tm_mday,
-                 et.tm_hour, et.tm_min);
-}
-
 void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     const cui_color *pal = tp_palette();
     int color = a->count ? a->items[0].color : TP_YELLOW;
@@ -634,9 +607,11 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = pal[color]) {
         if (sticker) {
-            /* 贴纸形态：没有标题栏，只留一条窄带；右侧退出/关闭，左侧窄带可拖窗口 */
+            /* 贴纸形态：没有标题栏，只留一条窄带；左侧状态，右侧退出/关闭 */
             cui_row(ui, .width = CUI_FILL, .pad_x = 10, .pad_y = 4, .gap = 4,
                     .align = CUI_ALIGN_CENTER) {
+                if (a->items[0].overdue)
+                    cui_text(ui, "逾期", .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
                 cui_spacer(ui);
                 if (cui_icon_button(ui, CUI_ICON_MINIMIZE_2, .size = CUI_SIZE_SM,
                                     .variant = CUI_BUTTON_GHOST,
@@ -654,6 +629,9 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                 if (cui_icon_button(ui, CUI_ICON_PLUS, .size = CUI_SIZE_SM, .tooltip = "新建便签"))
                     new_note_window(a);
                 cui_spacer(ui);
+                /* 逾期直接标在标题栏，不看列表也能看到 */
+                if (a->items[0].overdue)
+                    cui_text(ui, "逾期", .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
                 bool menu_open = cui_menu_begin(ui, "更多",
                                                 &(cui_menu_opts){ .icon = CUI_ICON_ELLIPSIS,
                                                                   .icon_only = true,
@@ -697,11 +675,16 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                 cui_focus_id(ui, cui_make_id(ui, "body") ^ 0xED1B0D1u);
             }
             cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = pal[color]) {
+            /* 超时的任务行交给编辑器整行标红 */
+            int over_lines[64];
+            int over_n = tp_over_lines(a->body, over_lines, (int)(sizeof over_lines / sizeof over_lines[0]));
             cui_code_editor_result r = cui_code_editor(ui, "body", a->body, sizeof a->body,
                                                        .lang = "text", .height = -1,
                                                        .no_line_numbers = true, .size = 14,
                                                        .autofocus = !sticker, .bg = pal[color],
                                                        .read_only = sticker,
+                                                       .danger_lines = over_lines,
+                                                       .danger_line_count = over_n > 64 ? 64 : over_n,
                                                        .no_chrome = true, .rich = true,
                                                        .placeholder = "未定义标题",
                                                        .image_base = a->notes);
@@ -782,36 +765,13 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
             }
         }
 
-        /* 底部状态条：保存状态 + 计时 / 预计完成（@est 与 Alt+S 配合） */
+        /* 底部状态条：只保留保存状态（计时 / 预计不在窗口里显示） */
         {
-            tp_timing tm;
-            bool timing = tp_timing_get(a->body, &tm);
-            cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_y = 5, .gap = 8, .align = CUI_ALIGN_CENTER) {
-                const char *status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
+            const char *status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
+            cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_y = 5, .align = CUI_ALIGN_CENTER) {
                 cui_text(ui, status, .size = 11,
                          .color = a->save_failed ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_MUTED,
                          .nowrap = true, .width = CUI_FILL);
-                if (timing) {
-                    char used[40];
-                    snprintf(used, sizeof used, "\xE2\x8F\xB1 %02d:%02d:%02d",
-                             tm.elapsed_sec / 3600, (tm.elapsed_sec / 60) % 60, tm.elapsed_sec % 60);
-                    cui_text(ui, used, .size = 11, .color = CUI_COLOR_SUCCESS, .nowrap = true);
-                    if (tm.has_est) {
-                        char est[64];
-                        if (tm.over) {
-                            int over = (tm.elapsed_sec - tm.est_min * 60) / 60;
-                            if (over < 1) over = 1;
-                            snprintf(est, sizeof est, "\xC2\xB7 超时 %dm", over);
-                            cui_text(ui, est, .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
-                        } else {
-                            fmt_eta(&tm, est, sizeof est);
-                            cui_text(ui, est, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
-                        }
-                    }
-                } else {
-                    cui_text(ui, "Alt+S 计时 \xC2\xB7 @est(30m)", .size = 11,
-                             .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
-                }
             }
         }
     }

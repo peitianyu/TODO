@@ -27,9 +27,10 @@
      （`cui__ed_w` / `cui__ed_at_x`），修复中文等宽假设导致的偏移；纯 ASCII 行为不变。
    - 新增 `cui_code_editor_opts.bg`、`.no_chrome`、`.rich`、`image_base` 的实现
      （`cui__md_scan`、`cui__ed_rich_line`、`ed_visual_line`／`ed_text_line_at`）。
+   - 新增 `.danger_lines`、`.danger_line_count`：按 1 基行号把整行画成危险色（超时任务行标红）。
 2. `include/cui/cui.h`
    - `cui_code_editor_opts` 增加 `cui_color bg;`、`bool no_chrome;`、`bool rich;`、
-     `const char *image_base;`
+     `const char *image_base;`、`const int *danger_lines;`、`int danger_line_count;`
 
 ## 怎么升级
 
