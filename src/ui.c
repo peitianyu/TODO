@@ -156,6 +156,82 @@ static void note_dialog(cui_ctx *ui, tp_app *a, double now) {
 }
 #endif   /* !_WIN32 */
 
+/* ---- 快捷键面板：F1 或底栏 ? 打开，只列当前场景用得上的键 ---- */
+typedef struct tp_key_hint { const char *keys; const char *label; } tp_key_hint;
+typedef struct tp_hint_group { const char *title; const tp_key_hint *items; int count; } tp_hint_group;
+
+#define TP_HINT_N(arr) ((int)(sizeof (arr) / sizeof (arr)[0]))
+
+static const tp_key_hint HINTS_TASK[] = {
+    { "Ctrl Enter",  "切换 / 新建任务框" },
+    { "Alt D",       "完成 \xE2\x87\x84 未完成" },
+    { "Alt C",       "取消 \xE2\x87\x84 恢复" },
+    { "Alt S",       "开始 / 停止计时" },
+    { "Alt E",       "预计耗时 15m→2h→删除" },
+    { "Alt Shift A", "归档已完成" },
+};
+static const tp_key_hint HINTS_FORMAT[] = {
+    { "Ctrl B",       "粗体" },
+    { "Ctrl I",       "斜体" },
+    { "Ctrl U",       "下划线" },
+    { "Alt Shift X",  "删除线" },
+    { "Ctrl `",       "行内代码" },
+    { "Ctrl K",       "链接" },
+    { "Ctrl Shift L", "无序列表" },
+    { "Ctrl Shift O", "有序列表" },
+    { "Ctrl Shift Q", "引用" },
+};
+static const tp_key_hint HINTS_WINDOW[] = {
+    { "Ctrl V",     "粘贴图片" },
+    { "Ctrl Alt N", "唤起便签列表" },
+    { "Esc",        "关闭本面板" },
+};
+static const tp_key_hint HINTS_LIST[] = {
+    { "Ctrl N", "新建便签" },
+    { "Ctrl F", "搜索" },
+    { "\xE2\x86\x91 \xE2\x86\x93", "选择便签" },
+    { "Enter", "打开" },
+    { "Del",   "删除" },
+    { "Esc",   "清空搜索 / 筛选" },
+};
+
+static const tp_hint_group NOTE_GROUPS[] = {
+    { "任务", HINTS_TASK,   TP_HINT_N(HINTS_TASK) },
+    { "格式", HINTS_FORMAT, TP_HINT_N(HINTS_FORMAT) },
+    { "窗口", HINTS_WINDOW, TP_HINT_N(HINTS_WINDOW) },
+};
+static const tp_hint_group LIST_GROUPS[] = {
+    { "列表", HINTS_LIST, TP_HINT_N(HINTS_LIST) },
+};
+
+static void help_row(cui_ctx *ui, const tp_key_hint *h) {
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        cui_box(ui, .width = CUI_PX(88)) {
+            cui_kbd(ui, h->keys);
+        }
+        cui_text(ui, h->label, .size = 10, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+    }
+}
+
+static void help_dialog(cui_ctx *ui, tp_app *a, bool for_note) {
+    if (!a->help_open || a->export_mode) return;
+    const tp_hint_group *groups = for_note ? NOTE_GROUPS : LIST_GROUPS;
+    int gn = for_note ? TP_HINT_N(NOTE_GROUPS) : TP_HINT_N(LIST_GROUPS);
+    cui_dialog(ui, "快捷键", &a->help_open, .width = 300) {
+        cui_scroll(ui, .id = "help-list", .height = CUI_PX(for_note ? 290 : 164), .pad = 0, .gap = 0) {
+            cui_column(ui, .width = CUI_FILL, .gap = 10) {
+                for (int g = 0; g < gn; g++) {
+                    cui_column(ui, .width = CUI_FILL, .gap = 4) {
+                        cui_text(ui, groups[g].title, .size = 11,
+                                 .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                        for (int i = 0; i < groups[g].count; i++) help_row(ui, &groups[g].items[i]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void confirm_dialog(cui_ctx *ui, tp_app *a) {
     /* 回收站里删 = 永久删除，措辞与行为都不同 */
     if (a->pending_purge) {
@@ -247,6 +323,7 @@ static void new_category_dialog(cui_ctx *ui, tp_app *a) {
 
 void tp_ui_list(cui_ctx *ui, tp_app *a) {
     double now = cui_time(ui);
+    if (cui_key_pressed(ui, CUI_KEY_F1)) a->help_open = !a->help_open;
 
     static double last_scan;
     if (!a->editor_open && !a->confirm_delete && now - last_scan > 1.0) {
@@ -598,6 +675,9 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                         a->confirm_empty = true;
                 }
             }
+            if (cui_icon_button(ui, CUI_ICON_CIRCLE_HELP, .size = CUI_SIZE_SM,
+                                .tooltip = "快捷键", .shortcut = "F1"))
+                a->help_open = true;
         }
     }
 
@@ -609,6 +689,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     if (a->confirm_delete) confirm_dialog(ui, a);
     if (a->confirm_empty) empty_trash_dialog(ui, a);
     if (a->arc_new_open) new_category_dialog(ui, a);
+    help_dialog(ui, a, false);
 
     if (a->editor_open && a->dirty && now - a->dirty_at > 0.5) tp_save_body(a);
     if (a->editor_was_open && !a->editor_open && a->dirty) tp_save_body(a);
@@ -620,6 +701,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     int color = a->count ? a->items[0].color : TP_YELLOW;
     bool sticker = a->count > 0 && a->items[0].sticker;
     bool export_mode = a->export_mode;   /* 导出一帧：不画标题栏与底栏 */
+    bool help_was = a->help_open;
+    if (cui_key_pressed(ui, CUI_KEY_F1)) a->help_open = !a->help_open;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = pal[color]) {
         if (!export_mode && sticker) {
@@ -699,7 +782,7 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
             cui_code_editor_result r = cui_code_editor(ui, "body", a->body, sizeof a->body,
                                                        .lang = "text", .height = -1,
                                                        .no_line_numbers = true, .size = 14,
-                                                       .autofocus = !sticker && !export_mode, .bg = pal[color],
+                                                       .autofocus = !sticker && !export_mode && !a->help_open, .bg = pal[color],
                                                        .read_only = sticker,
                                                        .danger_lines = over_lines,
                                                        .danger_line_count = over_n > 64 ? 64 : over_n,
@@ -794,11 +877,17 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                 status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
                 if (a->save_failed) color = CUI_COLOR_DANGER;
             }
-            cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_y = 5, .align = CUI_ALIGN_CENTER) {
+            cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_y = 5, .gap = 8, .align = CUI_ALIGN_CENTER) {
                 cui_text(ui, status, .size = 11, .color = color, .nowrap = true, .width = CUI_FILL);
+                if (cui_icon_button(ui, CUI_ICON_CIRCLE_HELP, .size = CUI_SIZE_SM,
+                                    .tooltip = "快捷键", .shortcut = "F1"))
+                    a->help_open = true;
             }
         }
     }
 
+    help_dialog(ui, a, true);
+    /* 面板关掉后把焦点还给正文，接着能继续打 */
+    if (help_was && !a->help_open) a->focus_editor = true;
     if (a->dirty && now - a->dirty_at > 0.5) tp_save_body(a);
 }

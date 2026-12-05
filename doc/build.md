@@ -22,6 +22,11 @@ Linux / WSL 用 `./build.sh lib|dev|release|test|shot|check|clean`，默认同�
 .\scripts\shot-menu.ps1 -Plain       # 只截图不点击
 .\scripts\shot-menu.ps1 -Close       # 点标题栏 ✕，并报告进程是否退出
 .\scripts\test-keys.ps1              # 真实按键 Ctrl+B / Ctrl+I / Alt+Shift+X / Ctrl+Shift+L，回读文件
+.\scripts\test-help.ps1              # 真实按 F1 开合快捷键面板 → out\help-*.png
+.\scripts\test-help.ps1 -Mode hover  # 悬浮底栏 ? 看 tooltip「快捷键 F1」
+.\scripts\test-help.ps1 -Mode click  # 点底栏 ? 打开面板
+.\scripts\test-help.ps1 -Mode wheel  # 面板内滚轮滚动（键盘面板超过一屏）
+.\scripts\test-help.ps1 -Mode f1 -List   # 列表窗口的 F1 面板
 .\scripts\verify.ps1                 # 逐项功能验证（每条都开真实窗口 + 真实输入）
 .\scripts\hammer.ps1 -Loops 20       # 反复悬停/右键/点菜单压测，崩溃时打印 gdb 栈
 ```
