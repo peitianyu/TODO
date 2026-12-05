@@ -82,7 +82,7 @@ graph LR
 |---|---|---|
 | 路径 | `root / notes / trash / archive` | `tp_store_init`、`tp_open_single` |
 | 数据（扫描结果） | `items[TP_MAX_NOTES]`、`count`、`cats[]`、`cat_count` | `tp_store_reload` 之后的 `store` |
-| 列表视图态 | `query`、`tag_filter`、`selected`、`show_archive`、`cat_filter`、`ctx_index`、`act_kind/act_index/act_cat`、`arc_*`、`force_hover`、`card_rect[]` | `ui.c` |
+| 列表视图态 | `query`、`tag_filter`、`due_filter`、`selected`、`view`、`cat_filter`、`ctx_index`、`act_kind/act_index/act_cat`、`arc_*`、`force_hover`、`card_rect[]` | `ui.c` |
 | 编辑器态 | `body`、`front`、`dirty/dirty_at`、`save_failed`、`editor_open/editor_index/editor_name`、`ontop`、`focus_editor` | `ui.c` 改、`store.c` 读写 |
 
 生命周期：
@@ -118,6 +118,8 @@ graph LR
 | 窗口钉住（TopMost） | front matter `ontop: true` |
 | 窗口位置/大小 | `state/windows/<key>.ini`（不进 md） |
 | 标签 `#tag` | **不存**，扫描正文时提取（`scan_line_tags`），列表汇总去重后做 chips |
+| 截止日期 `@due(…)` | **不存**，扫描未完成任务行时判定今日 / 逾期（`line_due` / `today_ymd`） |
+| 桌面贴纸 | front matter `sticker: true`；窗口半透明 / 不抢焦点是运行时效果 |
 | 标题 / 预览 / 待办计数 | **不存**，每次扫描正文实时算（`analyse_body`） |
 | 任务状态 | 正文行首符号：`☐ ☑ ✘` 或 `- [ ] - [x] - [-]` |
 | 完成/开始/取消时间 | 行尾 `@done(...) @started(...) @cancelled(...)`，解析标题时剥掉 |
@@ -210,6 +212,8 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 | 归档到分类 | `tp_archive_note` → `move_note`（`rename`） | 分类目录不存在就建；reload |
 | 还原 | `tp_unarchive_note` → 移到 `notes/` | reload |
 | 删除 | `tp_delete_note` → `rename` 到 `trash/` | 记下 `undo_src` / `undo_dst`；5 秒内 `tp_undo_delete` 反向 `rename` 回来（原位被占则不覆盖）；reload |
+| 回收站还原 | `tp_restore_note` → `rename` 回 `notes/` | 同名时加 `-时间戳`，不覆盖；reload |
+| 彻底删除 / 清空 | `tp_purge_note` / `tp_empty_trash` → `remove` | 清掉指向它的撤销记录；reload |
 | 置顶 | `tp_set_pinned` → 改写 front matter `pinned:` | 文件重写，不 reload（由调用方 reload） |
 | 钉住 | `tp_set_ontop` → 改写 `ontop:` + `SetWindowPos` | 仅便签窗口 |
 | 改色 | `tp_set_color` → 改写 front matter `color:` | 若正是打开的便签，走内存 `front` + 立即保存 |
@@ -239,6 +243,9 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 | 自绘标题栏、卡片、菜单、对话框、chips、搜索框 | `ui.c` 全程 |
 | `cui_code_editor` 的 `rich` 富文本模式 | 便签正文（行内样式、任务框、图片内联） |
 | `bg` / `no_chrome` 选项 | 便签整窗铺色、去掉编辑器边框 |
+| `read_only` 正文 | 贴纸形态只看不改 |
+| `cui_window_placement`（逻辑尺寸 + 桌面坐标 + 最大化） | `main.c` 开窗时恢复、退出前保存 |
+| `cui_title_bar_hit_test` 的命中行为 | 贴纸无标题栏，拖拽带由 `WM_NCHITTEST` 自己补 |
 | 编辑器内部焦点 id：`make_id("body") ^ 0xED1B0D1u` | `ui.c` 开窗时把焦点塞进正文 |
 | 字体回退（中文字体 + 符号字体） | `main.c::load_fonts` |
 | 无头渲染 + 截图 | `--shot` 流程与 `scripts/` |

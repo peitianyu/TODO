@@ -18,6 +18,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 static HWND g_self_hwnd;
+static bool g_sticker;          /* 贴纸形态：影响拖拽带与咬边吸附 */
 #endif
 
 /* CUI 内置字体不含中文与 ☐/☑，按顺序挂两份回退字体：中文用系统字体，符号用 DejaVu。 */
@@ -96,8 +97,7 @@ static bool same_path(const char *a, const char *b) {
     return *a == *b;
 }
 
-static void bring_to_front(HWND h) {
-    ShowWindow(h, SW_RESTORE);
+static void bring_to_front(HWND h) {    ShowWindow(h, SW_RESTORE);
     DWORD fg = GetWindowThreadProcessId(GetForegroundWindow(), NULL);
     DWORD target = GetWindowThreadProcessId(h, NULL);
     bool attach = fg && target && fg != target;
@@ -107,8 +107,55 @@ static void bring_to_front(HWND h) {
     if (attach) AttachThreadInput(fg, target, FALSE);
 }
 
+static int dpi_of(HWND h) {
+    typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+    static PFN_GetDpiForWindow f;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        HMODULE u = GetModuleHandleA("user32.dll");
+        if (u) f = (PFN_GetDpiForWindow)(void *)GetProcAddress(u, "GetDpiForWindow");
+    }
+    UINT d = f ? f(h) : 96;
+    return d ? (int)d : 96;
+}
+
 /* 拦截 WM_COPYDATA：别的实例来问「这条便签/列表是不是你」，是就自己跳到最前 */
 static LRESULT CALLBACK tp_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    /* 贴纸没有标题栏：顶部一条窄带当拖拽区，右上角留给按钮 */
+    if (msg == WM_NCHITTEST && g_sticker && lp) {
+        LRESULT r = g_prev_wndproc ? CallWindowProcA(g_prev_wndproc, hwnd, msg, wp, lp)
+                                   : DefWindowProcA(hwnd, msg, wp, lp);
+        if (r == HTCLIENT) {
+            POINT p = { (short)LOWORD((DWORD_PTR)lp), (short)HIWORD((DWORD_PTR)lp) };
+            ScreenToClient(hwnd, &p);
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            int dpi = dpi_of(hwnd);
+            int strip = 46 * dpi / 96;      /* 拖拽带高度 */
+            int keep = 140 * dpi / 96;      /* 右上角退出/关闭按钮留给客户区 */
+            if (p.y >= 0 && p.y < strip && p.x < cr.right - keep) return HTCAPTION;
+        }
+        return r;
+    }
+    /* 贴纸拖到屏幕边缘时吸附过去 */
+    if (msg == WM_MOVING && g_sticker && lp) {
+        RECT *pr = (RECT *)lp;
+        MONITORINFO mi;
+        mi.cbSize = sizeof mi;
+        HMONITOR mon = MonitorFromRect(pr, MONITOR_DEFAULTTONEAREST);
+        if (mon && GetMonitorInfoA(mon, &mi)) {
+            const RECT *w = &mi.rcWork;
+            const int S = 18 * dpi_of(hwnd) / 96;
+            int dx = 0, dy = 0;
+            if (pr->left >= w->left - S && pr->left <= w->left + S) dx = w->left - pr->left;
+            else if (pr->right >= w->right - S && pr->right <= w->right + S) dx = w->right - pr->right;
+            if (pr->top >= w->top - S && pr->top <= w->top + S) dy = w->top - pr->top;
+            else if (pr->bottom >= w->bottom - S && pr->bottom <= w->bottom + S) dy = w->bottom - pr->bottom;
+            if (dx || dy) OffsetRect(pr, dx, dy);
+        }
+        return TRUE;
+    }
     if (msg == WM_COPYDATA && lp) {
         const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
         const char *what = (const char *)cd->lpData;
@@ -205,6 +252,29 @@ void tp_set_topmost(bool on) {
 #endif
 }
 
+/* 桌面贴纸：半透明 + 总在最上 + 不抢焦点（点它不激活）；关掉时恢复普通窗口 */
+void tp_apply_sticker(bool on) {
+#ifdef _WIN32
+    if (!g_self_hwnd) return;
+    LONG_PTR ex = GetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE);
+    if (on) {
+        g_sticker = true;
+        SetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_NOACTIVATE);
+        SetLayeredWindowAttributes(g_self_hwnd, 0, 236, LWA_ALPHA);   /* 约 92% 不透明 */
+        SetWindowPos(g_self_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+        g_sticker = false;
+        SetWindowLongPtrA(g_self_hwnd, GWL_EXSTYLE, ex & ~(WS_EX_LAYERED | WS_EX_NOACTIVATE));
+        SetLayeredWindowAttributes(g_self_hwnd, 0, 255, LWA_ALPHA);
+        SetWindowPos(g_self_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+#else
+    (void)on;
+#endif
+}
+
 void tp_spawn_note_path(const char *path) {
 #ifdef _WIN32
     char exe[MAX_PATH];
@@ -245,6 +315,7 @@ int main(int argc, char **argv) {
     bool focus_list = false;
     bool dark = false, gpu = false;
     bool start_archive = false;
+    bool start_trash = false;
     int click_x = -1, click_y = -1;
     int rclick_x = -1, rclick_y = -1;
 
@@ -260,11 +331,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--click") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &click_x, &click_y);
         else if (!strcmp(argv[i], "--rclick") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &rclick_x, &rclick_y);
         else if (!strcmp(argv[i], "--archive")) start_archive = true;
+        else if (!strcmp(argv[i], "--trash")) start_trash = true;
         else if (!strcmp(argv[i], "--dark")) dark = true;
         else if (!strcmp(argv[i], "--gpu")) gpu = true;
         else {
             fprintf(stderr, "用法: %s [--shot out.png] [--frames N] [--open N] [--caret L:C] [--hover N] "
-                            "[--note PATH] [--click X:Y] [--rclick X:Y] [--archive] [--spawn N] "
+                            "[--note PATH] [--click X:Y] [--rclick X:Y] [--archive] [--trash] [--spawn N] "
                             "[--focus-list] [--dark] [--gpu]\n",
                     argv[0]);
             return 2;
@@ -300,7 +372,10 @@ int main(int argc, char **argv) {
         app.force_hover = hover_index;
         app.selected = -1;
         if (start_archive) {
-            app.show_archive = true;
+            app.view = TP_VIEW_ARCHIVE;
+            tp_store_reload(&app);
+        } else if (start_trash) {
+            app.view = TP_VIEW_TRASH;
             tp_store_reload(&app);
         }
         printf("便签目录: %s（%d 条）\n", app.notes, app.count);
@@ -363,6 +438,7 @@ int main(int argc, char **argv) {
         tp_set_topmost(true);   /* 上次钉住的便签窗口，开窗就总在最上层 */
     }
     if (note_mode) hook_window(g_self_hwnd, note_path);
+    if (note_mode && app.items[0].sticker) tp_apply_sticker(true);   /* 上次是贴纸，开窗就贴上 */
 #endif
 
     if (!note_mode && open_index >= 0 && open_index < app.count) {

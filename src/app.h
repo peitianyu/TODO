@@ -22,8 +22,10 @@
 /* 归档筛选：-1 全部，-2 未分类，0..cat_count-1 对应 cats[i] */
 #define TP_CAT_ALL    (-1)
 #define TP_CAT_NONE   (-2)
+/* 列表当前显示的目录：便签 / 归档 / 回收站 */
+enum { TP_VIEW_NOTES = 0, TP_VIEW_ARCHIVE = 1, TP_VIEW_TRASH = 2 };
 /* 右键菜单选的动作（延后到列表循环结束后执行） */
-enum { TP_ACT_NONE = 0, TP_ACT_PIN, TP_ACT_ARCHIVE, TP_ACT_UNARCHIVE, TP_ACT_DELETE };
+enum { TP_ACT_NONE = 0, TP_ACT_PIN, TP_ACT_ARCHIVE, TP_ACT_UNARCHIVE, TP_ACT_RESTORE, TP_ACT_DELETE };
 enum { TP_YELLOW = 0, TP_GREEN, TP_PINK, TP_PURPLE, TP_BLUE, TP_GRAY, TP_COLOR_COUNT };
 
 typedef struct {
@@ -40,6 +42,9 @@ typedef struct {
     int  color;
     bool pinned;                      /* 列表置顶：只是排序，排到最前 */
     bool ontop;                       /* 窗口钉住：便签窗口总在最上层 */
+    bool due_today;                   /* 有未完成任务今天到期 */
+    bool overdue;                     /* 有未完成任务已过期 */
+    bool sticker;                     /* 桌面贴纸形态（存 front matter 的 sticker） */
 } tp_note;
 
 typedef struct {
@@ -47,7 +52,7 @@ typedef struct {
     char notes[TP_PATH_CAP];
     char trash[TP_PATH_CAP];
     char archive[TP_PATH_CAP];
-    bool show_archive;                /* 列表当前显示的是归档目录 */
+    int  view;                        /* TP_VIEW_NOTES / TP_VIEW_ARCHIVE / TP_VIEW_TRASH */
     char cats[TP_CAT_MAX][TP_CAT_LEN]; /* 归档分类（UTF-8，给界面用） */
     char cat_dir[TP_CAT_MAX][TP_CAT_LEN]; /* 同名目录的真实名字（Windows 是 ANSI） */
     int  cat_count;    int  cat_filter;                  /* TP_CAT_ALL / TP_CAT_NONE / 分类下标 */
@@ -69,6 +74,9 @@ typedef struct {
     char tag_filter[TP_TAG_LEN];
     char tags[TP_TAGS_MAX][TP_TAG_LEN];
     int  tag_count;
+    /* 截止日期筛选：0 全部，1 今日，2 逾期 */
+    int  due_filter;
+    int  due_today_count, overdue_count;
 
     bool editor_open;
     bool editor_was_open;
@@ -84,6 +92,8 @@ typedef struct {
 
     bool confirm_delete;
     int  pending_delete;
+    bool pending_purge;               /* 确认框里是「彻底删除」（回收站视图） */
+    bool confirm_empty;               /* 「清空回收站」确认框 */
     /* 删除可撤销：只保留最近一次，5 秒内把文件从 trash 移回原位 */
     char undo_src[TP_PATH_CAP];       /* 原路径 */
     char undo_dst[TP_PATH_CAP];       /* 实际移到 trash 的路径（重名时带时间戳） */
@@ -107,6 +117,11 @@ bool tp_undo_delete(tp_app *a);
 /* 归档到 notes/archive/<cat>（cat 为空=未分类，目录不存在就建） */
 bool tp_archive_note(tp_app *a, int index, const char *cat);
 bool tp_unarchive_note(tp_app *a, int index);
+/* 回收站：还回到 notes\、彻底删除、清空、计数 */
+bool tp_restore_note(tp_app *a, int index);
+bool tp_purge_note(tp_app *a, int index);
+int  tp_empty_trash(tp_app *a);
+int  tp_count_trash(tp_app *a);
 int  tp_count_archived(tp_app *a);
 int  tp_count_category(tp_app *a, const char *cat);
 void tp_scan_categories(tp_app *a);
@@ -114,6 +129,7 @@ bool tp_set_color(tp_app *a, int index, int color);
 /* 列表置顶（排序）与便签窗口钉住（窗口置顶）是两个独立开关 */
 bool tp_set_pinned(tp_app *a, int index, bool pinned);
 bool tp_set_ontop(tp_app *a, int index, bool ontop);
+bool tp_set_sticker(tp_app *a, int index, bool on);
 bool tp_toggle_box_line(char *buf, int line_no, int *caret);
 bool tp_add_task_after(char *buf, size_t cap, int line_no, int *caret);
 int  tp_title_line(const char *body);
@@ -155,6 +171,7 @@ void tp_open_note_window(tp_app *a, int index);
 void tp_spawn_note_path(const char *path);
 void tp_close_window(void);
 void tp_set_topmost(bool on);
+void tp_apply_sticker(bool on);      /* 贴纸窗口：半透明 + 总在最上 + 不抢焦点 + 啻边 */
 void tp_focus_list_window(void);
 void tp_ui_request_caret(int line, int col);
 

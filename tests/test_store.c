@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* 读整个文件（只给测试用，够小） */
 static const char *read_all_text(const char *path) {
@@ -73,6 +74,28 @@ int main(void) {
     assert(strcmp(a.tags[1], "Home") == 0);
     assert(strcmp(a.tags[2], "工作") == 0);
 
+    /* @due：只对未完成任务行生效；完成行不提醒；标题/预览里剥掉 */
+    char today[16];
+    time_t nowt = time(NULL);
+    struct tm tmv2;
+#ifdef _WIN32
+    localtime_s(&tmv2, &nowt);
+#else
+    localtime_r(&nowt, &tmv2);
+#endif
+    strftime(today, sizeof today, "%Y-%m-%d", &tmv2);
+    snprintf(a.body, sizeof a.body,
+             "due test\n\xE2\x98\x90 past @due(2000-01-01)\n"
+             "\xE2\x98\x90 today @due(%s)\n\xE2\x98\x91 done @due(2000-01-01)\n",
+             today);
+    a.dirty = true;
+    assert(tp_save_body(&a));
+    tp_store_reload(&a);
+    assert(a.items[0].overdue);
+    assert(a.items[0].due_today);
+    assert(!strstr(a.items[0].preview, "@due"));
+    assert(a.overdue_count == 1 && a.due_today_count == 1);
+
     assert(tp_set_color(&a, 0, TP_BLUE));
     tp_store_reload(&a);
     assert(a.items[0].color == TP_BLUE);
@@ -87,6 +110,41 @@ int main(void) {
     assert(a.selected == 0);
     assert(!tp_undo_delete(&a));                    /* 已经用掉了 */
     assert(tp_delete_note(&a, 0));
+    assert(a.count == 0);
+
+    /* 回收站：删除后能在回收站视图看到；还原 / 彻底删除 / 清空 */
+    assert(tp_create_note(&a, created, sizeof created));
+    assert(a.count == 1);
+    assert(tp_delete_note(&a, 0));
+    assert(a.count == 0);
+    a.view = TP_VIEW_TRASH;
+    tp_store_reload(&a);
+    assert(a.count == 2);                           /* 前面撤销后再次删除的那条也在这儿 */
+    assert(tp_count_trash(&a) == 2);
+    assert(tp_restore_note(&a, 0));
+    assert(a.count == 1 && tp_count_trash(&a) == 1);
+    a.view = TP_VIEW_NOTES;
+    tp_store_reload(&a);
+    assert(a.count == 1);                           /* 还原回 notes */
+    a.view = TP_VIEW_TRASH;
+    tp_store_reload(&a);
+    assert(tp_purge_note(&a, 0));
+    assert(tp_count_trash(&a) == 0);
+    a.view = TP_VIEW_NOTES;
+    tp_store_reload(&a);
+    assert(a.count == 1);
+
+    /* 清空回收站 */
+    assert(tp_delete_note(&a, 0));
+    assert(tp_create_note(&a, created, sizeof created));
+    assert(tp_delete_note(&a, 0));
+    a.view = TP_VIEW_TRASH;
+    tp_store_reload(&a);
+    assert(a.count == 2 && tp_count_trash(&a) == 2);
+    assert(tp_empty_trash(&a) == 2);
+    assert(tp_count_trash(&a) == 0);
+    a.view = TP_VIEW_NOTES;
+    tp_store_reload(&a);
     assert(a.count == 0);
 
     /* 置顶排序 / 归档 / 还原 */
@@ -115,17 +173,27 @@ int main(void) {
     assert(a.items[0].ontop);
     assert(a.items[0].pinned);
 
+    /* 桌面贴纸标记也只动 front matter，读完能恢复 */
+    assert(tp_set_sticker(&a, 0, true));
+    const char *st_md = read_all_text(a.items[0].path);
+    assert(st_md && strstr(st_md, "sticker: true"));
+    tp_store_reload(&a);
+    assert(a.items[0].sticker);
+    assert(tp_set_sticker(&a, 0, false));
+    tp_store_reload(&a);
+    assert(!a.items[0].sticker);
+
     assert(tp_archive_note(&a, 0, "工作"));
     assert(a.count == 1);                           /* 主列表少一条 */
     assert(tp_count_archived(&a) == 1);
     assert(tp_count_category(&a, "工作") == 1);
-    a.show_archive = true;
+    a.view = TP_VIEW_ARCHIVE;
     tp_store_reload(&a);
     assert(a.count == 1 && a.items[0].pinned);      /* 归档视图里能看到它 */
     assert(strcmp(a.items[0].cat, "工作") == 0);
     assert(a.cat_count == 1 && strcmp(a.cats[0], "工作") == 0);
     assert(tp_unarchive_note(&a, 0));
-    a.show_archive = false;
+    a.view = TP_VIEW_NOTES;
     tp_store_reload(&a);
     assert(a.count == 2);
     assert(tp_count_archived(&a) == 0);

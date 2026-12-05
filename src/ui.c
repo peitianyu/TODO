@@ -64,7 +64,11 @@ static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected
                 }
                 cui_text(ui, date, .size = 11, .color = INK_MUTED, .nowrap = true);
                 if (n->pinned) cui_icon(ui, CUI_ICON_MAP_PIN, 12, INK_MUTED);
-                if (a->show_archive) {
+                if (n->overdue)
+                    cui_text(ui, "逾期", .size = 11, .color = CUI_COLOR_DANGER, .nowrap = true);
+                else if (n->due_today)
+                    cui_text(ui, "今日", .size = 11, .color = CUI_COLOR_WARNING, .nowrap = true);
+                if (a->view == TP_VIEW_ARCHIVE) {
                     cui_icon(ui, CUI_ICON_FOLDER, 12, INK_MUTED);
                     cui_text(ui, n->cat[0] ? n->cat : "未分类", .size = 11, .color = INK_MUTED, .nowrap = true);
                 }
@@ -157,6 +161,26 @@ static void note_dialog(cui_ctx *ui, tp_app *a, double now) {
 #endif   /* !_WIN32 */
 
 static void confirm_dialog(cui_ctx *ui, tp_app *a) {
+    /* 回收站里删 = 永久删除，措辞与行为都不同 */
+    if (a->pending_purge) {
+        cui_dialog(ui, "彻底删除这条便签？", &a->confirm_delete, .width = 320,
+                   .description = "文件会从 trash 里删除，不能恢复。") {
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, "取消")) {
+                    a->confirm_delete = false;
+                    a->pending_purge = false;
+                }
+                if (cui_button(ui, "彻底删除", .variant = CUI_BUTTON_DANGER)) {
+                    a->dirty = false;
+                    tp_purge_note(a, a->pending_delete);
+                    a->confirm_delete = false;
+                    a->pending_purge = false;
+                }
+            }
+        }
+        return;
+    }
+
     cui_dialog(ui, "删除这条便签？", &a->confirm_delete, .width = 320,
                .description = "文件会移到 trash 目录，可以手动找回。") {
         cui_dialog_footer(ui) {
@@ -169,6 +193,35 @@ static void confirm_dialog(cui_ctx *ui, tp_app *a) {
             }
         }
     }
+}
+
+static void empty_trash_dialog(cui_ctx *ui, tp_app *a) {
+    char desc[96];
+    snprintf(desc, sizeof desc, "trash 里的 %d 条便签会被永久删除。", tp_count_trash(a));
+    cui_dialog(ui, "清空回收站？", &a->confirm_empty, .width = 320, .description = desc) {
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消")) a->confirm_empty = false;
+            if (cui_button(ui, "清空", .variant = CUI_BUTTON_DANGER)) {
+                tp_empty_trash(a);
+                a->confirm_empty = false;
+            }
+        }
+    }
+}
+
+/* 切换视图：过滤、选中、撤销都归零，然后立刻换数据，下一帧直接画对 */
+static void switch_view(tp_app *a, int view) {
+    a->view = view;
+    a->cat_filter = TP_CAT_ALL;
+    a->tag_filter[0] = 0;
+    a->due_filter = 0;
+    a->ctx_index = -1;
+    a->selected = -1;
+    a->need_reload = false;
+    a->undo_src[0] = 0;
+    a->undo_dst[0] = 0;
+    a->undo_until = 0;
+    tp_store_reload(a);
 }
 
 /* 新建一条便签，并把它开成独立的便签窗口（不在这两个窗口里内嵌编辑）。 */
@@ -223,6 +276,8 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     for (int i = 0; i < a->count; i++) {
         if (!tp_note_matches(&a->items[i], a->query)) continue;
         if (a->tag_filter[0] && !tp_note_has_tag(&a->items[i], a->tag_filter)) continue;
+        if (a->due_filter == 1 && !a->items[i].due_today) continue;
+        if (a->due_filter == 2 && !a->items[i].overdue) continue;
         vis[vn++] = i;
     }
 
@@ -237,12 +292,13 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     bool nav = false;
 
     if (!a->confirm_delete && !a->arc_new_open) {
-        /* Esc 最先处理：搜索框聚焦时也能用；先清搜索，再清标签，键盘收回列表 */
+        /* Esc 最先处理：搜索框聚焦时也能用；先清搜索，再清标签，再清日期筛选 */
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE) &&
-            (a->query[0] || a->tag_filter[0] || a->selected >= 0)) {
+            (a->query[0] || a->tag_filter[0] || a->due_filter || a->selected >= 0)) {
             bool had_query = a->query[0] != 0;
             if (had_query) a->query[0] = 0;
             else if (a->tag_filter[0]) a->tag_filter[0] = 0;
+            else a->due_filter = 0;
             a->selected = -1;
             nav = true;
             if (had_query) cui_focus_id(ui, 0);
@@ -267,10 +323,11 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                         a->selected = vis[pos];
                         nav = true;
                     }
-                } else if (enter_edge && pos >= 0) {
+                } else if (enter_edge && pos >= 0 && a->view != TP_VIEW_TRASH) {
                     open_index = vis[pos];
                 } else if (del_edge && pos >= 0) {
                     a->pending_delete = vis[pos];
+                    a->pending_purge = a->view == TP_VIEW_TRASH;
                     a->confirm_delete = true;
                 }
             }
@@ -292,14 +349,34 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                        .placeholder = "搜索便签…", .size = CUI_SIZE_SM);
         }
 
-        /* 标签筛选：正文里的 #tag，与搜索叠加；与归档分类不是一回事（归档 = 收起来） */
-        if (!a->show_archive && a->tag_count) {
+        /* 主视图筛选行：逾期 / 今日 / #标签，可与搜索叠加；归档 = 收起来，标签 = 找出来 */
+        if (a->view == TP_VIEW_NOTES &&
+            (a->tag_count || a->due_today_count || a->overdue_count)) {
             cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_bottom = 10) {
                 cui_row(ui, .width = CUI_FILL, .gap = 6, .wrap = true) {
-                    bool all = a->tag_filter[0] == 0;
+                    bool all = a->tag_filter[0] == 0 && a->due_filter == 0;
                     if (cui_chip(ui, "全部", &all) && all) {
                         a->tag_filter[0] = 0;
+                        a->due_filter = 0;
                         a->selected = -1;
+                    }
+                    if (a->overdue_count) {
+                        char lbl[32];
+                        snprintf(lbl, sizeof lbl, "逾期 %d", a->overdue_count);
+                        bool on = a->due_filter == 2;
+                        if (cui_chip(ui, lbl, &on)) {
+                            a->due_filter = on ? 2 : 0;
+                            a->selected = -1;
+                        }
+                    }
+                    if (a->due_today_count) {
+                        char lbl[32];
+                        snprintf(lbl, sizeof lbl, "今日 %d", a->due_today_count);
+                        bool on = a->due_filter == 1;
+                        if (cui_chip(ui, lbl, &on)) {
+                            a->due_filter = on ? 1 : 0;
+                            a->selected = -1;
+                        }
                     }
                     for (int t = 0; t < a->tag_count; t++) {
                         bool on = strcmp(a->tag_filter, a->tags[t]) == 0;
@@ -315,7 +392,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         }
 
         /* 归档视图：按分类筛选（分类 = notes\archive\ 下的子目录） */
-        if (a->show_archive && a->cat_count) {
+        if (a->view == TP_VIEW_ARCHIVE && a->cat_count) {
             cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_bottom = 10) {
                 cui_row(ui, .width = CUI_FILL, .gap = 6, .wrap = true) {
                     bool all = a->cat_filter == TP_CAT_ALL;
@@ -355,8 +432,11 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                 cui_push_id_int(ui, i);
                 if (selected) sel_row = cui_make_id(ui, "note-card");
                 if (draw_card(ui, a, i, hovered, selected, &del)) {
-                    open_index = i;
-                    a->selected = i;
+                    /* 回收站里的卡片只用于看/还原，不打开便签窗口 */
+                    if (a->view != TP_VIEW_TRASH) {
+                        open_index = i;
+                        a->selected = i;
+                    }
                 }
                 /* 右键落在哪张卡片上，就只为那一张弹菜单（不会两下拉同时出现） */
                 bool rdown = cui_mouse_down(ui, CUI_MOUSE_RIGHT);
@@ -368,16 +448,23 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                                 .width = 220, .gap = 0, .pad = 6) {
                         /* 说明：列表里的“置顶”是排序（排到最前），
                          * 便签窗口里的 📍 “钉住”是窗口总在最上层，两者互不相干。 */
-                        const char *pin_label = a->items[i].pinned ? "取消置顶" : "置顶";
-                        if (cui_menu_item(ui, pin_label, .icon = CUI_ICON_MAP_PIN,
-                                          .checked = a->items[i].pinned)) {
-                            a->act_kind = TP_ACT_PIN;
-                            a->act_index = i;
+                        if (a->view != TP_VIEW_TRASH) {
+                            const char *pin_label = a->items[i].pinned ? "取消置顶" : "置顶";
+                            if (cui_menu_item(ui, pin_label, .icon = CUI_ICON_MAP_PIN,
+                                              .checked = a->items[i].pinned)) {
+                                a->act_kind = TP_ACT_PIN;
+                                a->act_index = i;
+                            }
+                            cui_menu_separator(ui);
                         }
-                        cui_menu_separator(ui);
-                        if (a->show_archive) {
+                        if (a->view == TP_VIEW_ARCHIVE) {
                             if (cui_menu_item(ui, "还原", .icon = CUI_ICON_ROTATE_CCW)) {
                                 a->act_kind = TP_ACT_UNARCHIVE;
+                                a->act_index = i;
+                            }
+                        } else if (a->view == TP_VIEW_TRASH) {
+                            if (cui_menu_item(ui, "还原", .icon = CUI_ICON_ROTATE_CCW)) {
+                                a->act_kind = TP_ACT_RESTORE;
                                 a->act_index = i;
                             }
                         } else {
@@ -402,8 +489,15 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                             }
                         }
                         cui_menu_separator(ui);
-                        if (cui_menu_item(ui, "删除", .icon = CUI_ICON_TRASH_2, .danger = true)) {
+                        if (a->view == TP_VIEW_TRASH) {
+                            if (cui_menu_item(ui, "彻底删除", .icon = CUI_ICON_TRASH_2, .danger = true)) {
+                                a->pending_delete = i;
+                                a->pending_purge = true;
+                                a->confirm_delete = true;
+                            }
+                        } else if (cui_menu_item(ui, "删除", .icon = CUI_ICON_TRASH_2, .danger = true)) {
                             a->pending_delete = i;
+                            a->pending_purge = false;
                             a->confirm_delete = true;
                         }
                     }
@@ -412,15 +506,28 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                 if (del) {
                     open_index = -1;
                     a->pending_delete = i;
+                    a->pending_purge = a->view == TP_VIEW_TRASH;
                     a->confirm_delete = true;
                 }
             }
 
-            if (!shown)
-                cui_empty_state(ui, a->show_archive ? "归档是空的" : (a->count ? "没有匹配的便签" : "还没有便签"),
-                                .icon = a->count ? CUI_ICON_SEARCH : CUI_ICON_NOTEBOOK_PEN,
-                                .description = a->show_archive ? "右键便签→归档到某个分类，就能在这里找到。"
-                                                : a->count ? "换个关键词试试。" : "点右上角 + 新建一条。");
+            if (!shown) {
+                const char *title, *desc;
+                if (a->view == TP_VIEW_TRASH) {
+                    title = a->count ? "没有匹配的便签" : "回收站是空的";
+                    desc = a->count ? "换个关键词试试。" : "删除的便签会先放在这里，可以还原。";
+                } else if (a->view == TP_VIEW_ARCHIVE) {
+                    title = "归档是空的";
+                    desc = "右键便签→归档到某个分类，就能在这里找到。";
+                } else {
+                    title = a->count ? "没有匹配的便签" : "还没有便签";
+                    desc = a->count ? "换个关键词试试。" : "点右上角 + 新建一条。";
+                }
+                cui_empty_state(ui, title,
+                                .icon = a->view == TP_VIEW_TRASH ? CUI_ICON_TRASH_2
+                                        : (a->count ? CUI_ICON_SEARCH : CUI_ICON_NOTEBOOK_PEN),
+                                .description = desc);
+            }
         }
         /* 键盘移动后把选中卡片滚进视野（按上一帧布局只滚最小距离） */
         if (nav && sel_row) cui_scroll_reveal(ui, "notes", sel_row);
@@ -436,6 +543,8 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                     tp_archive_note(a, ai, a->act_cat);
                 } else if (a->act_kind == TP_ACT_UNARCHIVE) {
                     tp_unarchive_note(a, ai);
+                } else if (a->act_kind == TP_ACT_RESTORE) {
+                    tp_restore_note(a, ai);
                 }
             }
             a->act_kind = TP_ACT_NONE;
@@ -446,27 +555,37 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         cui_row(ui, .width = CUI_FILL, .pad_x = 16, .pad_y = 10, .gap = 8, .align = CUI_ALIGN_CENTER) {
             char info[96];
             int arc = tp_count_archived(a);
-            if (a->undo_dst[0]) {
+            int tr = tp_count_trash(a);
+            if (a->undo_dst[0] && a->view != TP_VIEW_TRASH) {
                 /* 删除后的 5 秒撤销窗口：左侧统计文字临时让位 */
                 cui_text(ui, "已移到回收站", .size = 11, .color = CUI_COLOR_TEXT_MUTED,
                          .nowrap = true, .width = CUI_FILL);
                 if (cui_button(ui, "撤销", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
                     tp_undo_delete(a);
             } else {
-                snprintf(info, sizeof info, "%d 条%s", a->count, a->show_archive ? "归档便签" : "便签");
+                const char *suffix = a->view == TP_VIEW_TRASH ? "回收站便签"
+                                     : a->view == TP_VIEW_ARCHIVE ? "归档便签" : "便签";
+                snprintf(info, sizeof info, "%d 条%s", a->count, suffix);
                 cui_text(ui, info, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true,
                          .width = CUI_FILL);
             }
-            char arc_label[32];
-            snprintf(arc_label, sizeof arc_label, a->show_archive ? "返回便签" : "归档 %d", arc);
-            if (cui_button(ui, arc_label, .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
-                a->show_archive = !a->show_archive;
-                a->cat_filter = TP_CAT_ALL;
-                a->tag_filter[0] = 0;        /* 标签 chips 属于主视图，切视图时一并清掉 */
-                a->ctx_index = -1;
-                a->selected = -1;
-                a->need_reload = false;
-                tp_store_reload(a);          /* 立刻换数据，下一帧直接画对 */
+            if (a->view == TP_VIEW_NOTES) {
+                char arc_label[32], tr_label[32];
+                snprintf(arc_label, sizeof arc_label, "归档 %d", arc);
+                if (cui_button(ui, arc_label, .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    switch_view(a, TP_VIEW_ARCHIVE);
+                if (tr > 0) {
+                    snprintf(tr_label, sizeof tr_label, "回收站 %d", tr);
+                    if (cui_button(ui, tr_label, .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                        switch_view(a, TP_VIEW_TRASH);
+                }
+            } else {
+                if (cui_button(ui, "返回便签", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    switch_view(a, TP_VIEW_NOTES);
+                if (a->view == TP_VIEW_TRASH && tr > 0) {
+                    if (cui_button(ui, "清空", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                        a->confirm_empty = true;
+                }
             }
         }
     }
@@ -477,6 +596,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     if (a->editor_open) note_dialog(ui, a, now);   /* 非 Windows 的回退：窗口内编辑 */
 #endif
     if (a->confirm_delete) confirm_dialog(ui, a);
+    if (a->confirm_empty) empty_trash_dialog(ui, a);
     if (a->arc_new_open) new_category_dialog(ui, a);
 
     if (a->editor_open && a->dirty && now - a->dirty_at > 0.5) tp_save_body(a);
@@ -488,40 +608,64 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {
     double now = cui_time(ui);
     const cui_color *pal = tp_palette();
     int color = a->count ? a->items[0].color : TP_YELLOW;
+    bool sticker = a->count > 0 && a->items[0].sticker;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = pal[color]) {
-        cui_title_bar(ui, "note-title", .no_border = true, .no_window_buttons = true) {
-            if (cui_icon_button(ui, CUI_ICON_PLUS, .size = CUI_SIZE_SM, .tooltip = "新建便签"))
-                new_note_window(a);
-            cui_spacer(ui);
-            bool menu_open = cui_menu_begin(ui, "更多",
-                                            &(cui_menu_opts){ .icon = CUI_ICON_ELLIPSIS,
-                                                              .icon_only = true,
-                                                              .placement = CUI_PLACE_BOTTOM_END });
-            if (menu_open) {
-                cui_row(ui, .gap = 2) {
-                    for (int c = 0; c < TP_COLOR_COUNT; c++)
-                        if (color_swatch(ui, c, color == c)) tp_set_color(a, 0, c);
+        if (sticker) {
+            /* 贴纸形态：没有标题栏，只留一条窄带；右侧退出/关闭，左侧窄带可拖窗口 */
+            cui_row(ui, .width = CUI_FILL, .pad_x = 10, .pad_y = 4, .gap = 4,
+                    .align = CUI_ALIGN_CENTER) {
+                cui_spacer(ui);
+                if (cui_icon_button(ui, CUI_ICON_MINIMIZE_2, .size = CUI_SIZE_SM,
+                                    .variant = CUI_BUTTON_GHOST,
+                                    .tooltip = "退出贴纸（恢复编辑）")) {
+                    tp_set_sticker(a, 0, false);
+                    tp_apply_sticker(false);
+                    tp_set_topmost(a->ontop);
                 }
-                cui_menu_separator(ui);
-                if (cui_menu_item(ui, "便签列表", .icon = CUI_ICON_MENU)) tp_focus_list_window();
-                if (cui_menu_item(ui, "删除笔记", .icon = CUI_ICON_TRASH_2, .danger = true)) {
-                    a->dirty = false;
-                    tp_delete_note(a, 0);
+                if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM,
+                                    .variant = CUI_BUTTON_GHOST, .tooltip = "关闭"))
                     tp_close_window();
+            }
+        } else {
+            cui_title_bar(ui, "note-title", .no_border = true, .no_window_buttons = true) {
+                if (cui_icon_button(ui, CUI_ICON_PLUS, .size = CUI_SIZE_SM, .tooltip = "新建便签"))
+                    new_note_window(a);
+                cui_spacer(ui);
+                bool menu_open = cui_menu_begin(ui, "更多",
+                                                &(cui_menu_opts){ .icon = CUI_ICON_ELLIPSIS,
+                                                                  .icon_only = true,
+                                                                  .placement = CUI_PLACE_BOTTOM_END });
+                if (menu_open) {
+                    cui_row(ui, .gap = 2) {
+                        for (int c = 0; c < TP_COLOR_COUNT; c++)
+                            if (color_swatch(ui, c, color == c)) tp_set_color(a, 0, c);
+                    }
+                    cui_menu_separator(ui);
+                    if (cui_menu_item(ui, "桌面贴纸", .icon = CUI_ICON_LAYERS,
+                                      .checked = a->items[0].sticker)) {
+                        tp_set_sticker(a, 0, true);
+                        tp_apply_sticker(true);
+                    }
+                    if (cui_menu_item(ui, "便签列表", .icon = CUI_ICON_MENU)) tp_focus_list_window();
+                    if (cui_menu_item(ui, "删除笔记", .icon = CUI_ICON_TRASH_2, .danger = true)) {
+                        a->dirty = false;
+                        tp_delete_note(a, 0);
+                        tp_close_window();
+                    }
                 }
+                cui_menu_end(ui);
+                /* 钉住 = 窗口总在最上层（与列表里的“置顶”排序无关），存 front matter 的 ontop */
+                if (cui_icon_button(ui, CUI_ICON_MAP_PIN, .size = CUI_SIZE_SM,
+                                    .variant = a->ontop ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
+                                    .tooltip = a->ontop ? "取消钉住" : "钉住（窗口总在最上层）")) {
+                    bool on = !a->ontop;
+                    tp_set_topmost(on);
+                    tp_set_ontop(a, 0, on);
+                }
+                if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "关闭"))
+                    tp_close_window();
             }
-            cui_menu_end(ui);
-            /* 钉住 = 窗口总在最上层（与列表里的“置顶”排序无关），存 front matter 的 ontop */
-            if (cui_icon_button(ui, CUI_ICON_MAP_PIN, .size = CUI_SIZE_SM,
-                                .variant = a->ontop ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
-                                .tooltip = a->ontop ? "取消钉住" : "钉住（窗口总在最上层）")) {
-                bool on = !a->ontop;
-                tp_set_topmost(on);
-                tp_set_ontop(a, 0, on);
-            }
-            if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "关闭"))
-                tp_close_window();
         }
 
         {
@@ -534,16 +678,17 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {
             cui_code_editor_result r = cui_code_editor(ui, "body", a->body, sizeof a->body,
                                                        .lang = "text", .height = -1,
                                                        .no_line_numbers = true, .size = 14,
-                                                       .autofocus = true, .bg = pal[color],
+                                                       .autofocus = !sticker, .bg = pal[color],
+                                                       .read_only = sticker,
                                                        .no_chrome = true, .rich = true,
                                                        .placeholder = "未定义标题",
                                                        .image_base = a->notes);
-            if (r.changed) {
+            if (r.changed && !sticker) {
                 a->dirty = true;
                 a->dirty_at = now;
             }
             /* Ctrl+V：剪贴板里是图片（且无文本）就存成 assets/xxx.png 并插入引用 */
-            if (r.focused && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_V) &&
+            if (r.focused && !sticker && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_V) &&
                 !tp_clipboard_has_text() && tp_clipboard_has_image()) {
                 char rel[TP_PATH_CAP], abs[TP_PATH_CAP];
                 if (tp_asset_path(a, rel, sizeof rel, abs, sizeof abs) && tp_save_clipboard_image(abs)) {
@@ -558,8 +703,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {
                     }
                 }
             }
-            if (r.focused && (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_ENTER) ||
-                              cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_ENTER))) {
+            if (r.focused && !sticker && (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_ENTER) ||
+                                          cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_ENTER))) {
                 int box_caret = -1;
                 bool ok;
                 if (r.line == tp_title_line(a->body))
@@ -575,7 +720,7 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {
             }
 
             bool changed = false;
-            if (r.focused) {
+            if (r.focused && !sticker) {
                 int caret = -1;
                 if (cui_shortcut(ui, CUI_MOD_ALT | CUI_MOD_SHIFT, CUI_KEY_A))
                     changed = tp_archive_done(a->body, sizeof a->body) > 0;

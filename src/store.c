@@ -61,10 +61,11 @@ static size_t line_len(const char *p) {
 
 /* 返回正文起点；front_len 是 front matter 的字节数（0 表示没有）。 */
 static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned, bool *ontop,
-                          size_t *front_len) {
+                          bool *sticker, size_t *front_len) {
     *color = TP_YELLOW;
     if (pinned) *pinned = false;
     if (ontop) *ontop = false;
+    if (sticker) *sticker = false;
     *front_len = 0;
 
     size_t bom = 0;
@@ -111,6 +112,13 @@ static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned,
             if (vl >= 4 && (strncmp(v, "true", 4) == 0 || strncmp(v, "yes", 3) == 0 || v[0] == '1'))
                 *ontop = true;
         }
+        if (sticker && n > 8 && strncmp(p, "sticker:", 8) == 0) {
+            const char *v = p + 8;
+            size_t vl = n - 8;
+            while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
+            if (vl >= 4 && (strncmp(v, "true", 4) == 0 || strncmp(v, "yes", 3) == 0 || v[0] == '1'))
+                *sticker = true;
+        }
         p = line_next(p);
     }
     return bom;
@@ -156,7 +164,8 @@ static void strip_trailing_meta(char *s) {    for (;;) {
         char *at = open;
         while (at > s && at[-1] != ' ' && at[-1] != '\t') at--;
         bool meta = !strncmp(at, "@started(", 9) || !strncmp(at, "@done(", 6) ||
-                    !strncmp(at, "@cancelled(", 11) || !strncmp(at, "@est(", 5);
+                    !strncmp(at, "@cancelled(", 11) || !strncmp(at, "@est(", 5) ||
+                    !strncmp(at, "@due(", 5);
         if (!meta) return;
         *at = 0;
     }
@@ -205,12 +214,42 @@ static void scan_line_tags(const char *p, size_t len, tp_note *n) {
     }
 }
 
+/* ---- 截止日期 ---- */
+
+static int today_ymd(void) {
+    time_t t = time(NULL);
+    struct tm *tmv = localtime(&t);
+    if (!tmv) return 0;
+    return (tmv->tm_year + 1900) * 10000 + (tmv->tm_mon + 1) * 100 + tmv->tm_mday;
+}
+
+/* 行内 @due(YYYY-MM-DD)，返回 YYYYMMDD */
+static bool line_due(const char *p, size_t len, int *ymd) {
+    for (size_t i = 0; i + 6 <= len; i++) {
+        if (p[i] != '@' || memcmp(p + i, "@due(", 5) != 0) continue;
+        char buf[16];
+        size_t n = len - (i + 5);
+        if (n >= sizeof buf) n = sizeof buf - 1;
+        memcpy(buf, p + i + 5, n);
+        buf[n] = 0;
+        int y = 0, m = 0, d = 0;
+        if (sscanf(buf, "%d-%d-%d", &y, &m, &d) == 3 && y > 1970 &&
+            m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+            *ymd = y * 10000 + m * 100 + d;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void analyse_body(const char *body, size_t len, tp_note *n) {
     n->title[0] = 0;
     n->preview[0] = 0;
     n->open_tasks = 0;
     n->done_tasks = 0;
     n->tag_count = 0;
+    n->due_today = false;
+    n->overdue = false;
 
     const char *end = body + len;
     const char *p = body;
@@ -227,6 +266,16 @@ static void analyse_body(const char *body, size_t len, tp_note *n) {
         else if (ql >= 3 && memcmp(q, "\xE2\x98\x91", 3) == 0) n->done_tasks++;
         else if (ql >= 5 && memcmp(q, "- [ ]", 5) == 0) n->open_tasks++;
         else if (ql >= 5 && memcmp(q, "- [x]", 5) == 0) n->done_tasks++;
+
+        /* 未完成的任务行才有截止日期意义；完成 / 取消的不再提醒 */
+        bool open_task = (ql >= 3 && memcmp(q, "\xE2\x98\x90", 3) == 0) ||
+                         (ql >= 5 && memcmp(q, "- [ ]", 5) == 0);
+        int ymd = 0;
+        if (open_task && line_due(p, ln, &ymd)) {
+            int today = today_ymd();
+            if (ymd < today) n->overdue = true;
+            else if (ymd == today) n->due_today = true;
+        }
 
         scan_line_tags(p, ln, n);
 
@@ -330,11 +379,12 @@ static void read_meta(const char *path, tp_note *n) {
     if (!buf) return;
     size_t fl = 0;
     int color = TP_YELLOW;
-    bool pinned = false, ontop = false;
-    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &fl);
+    bool pinned = false, ontop = false, sticker = false;
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &fl);
     n->color = color;
     n->pinned = pinned;
     n->ontop = ontop;
+    n->sticker = sticker;
     analyse_body(buf + body_off, len - body_off, n);
     free(buf);
 }
@@ -373,8 +423,21 @@ static bool file_mtime(const char *path, long long *out) {
 }
 #endif
 
-static void add_note_file_at(tp_app *a, const char *dir, const char *cat, const char *name) {
-    size_t nl = strlen(name);
+/* dst 已存在时在扩展名前加 -<时间戳>：name-1699999999.md（仍以 .md 结尾，回收站能扫到） */
+static void unique_path(const char *dst, char *out, size_t cap) {
+    if (!file_mtime(dst, NULL)) {
+        snprintf(out, cap, "%s", dst);
+        return;
+    }
+    size_t n = strlen(dst), keep = n;
+    if (n > 3 && strcmp(dst + n - 3, ".md") == 0) keep = n - 3;
+    if (keep + 32 >= cap) keep = cap - 32;
+    memcpy(out, dst, keep);
+    snprintf(out + keep, cap - keep, "-%lld%s", (long long)time(NULL),
+             dst + keep);
+}
+
+static void add_note_file_at(tp_app *a, const char *dir, const char *cat, const char *name) {    size_t nl = strlen(name);
     if (nl < 4 || strcmp(name + nl - 3, ".md") != 0) return;
     if (a->count >= TP_MAX_NOTES) return;
 
@@ -519,14 +582,24 @@ static void collect_tags(tp_app *a) {
             if (tag_same(a->tags[k], a->tag_filter)) { found = true; break; }
         if (!found) a->tag_filter[0] = 0;
     }
+
+    /* 今日 / 逾期计数；筛选值没有对应便签时回到全部 */
+    a->due_today_count = 0;
+    a->overdue_count = 0;
+    for (int i = 0; i < a->count; i++) {
+        if (a->items[i].due_today) a->due_today_count++;
+        if (a->items[i].overdue) a->overdue_count++;
+    }
+    if (a->due_filter == 1 && !a->due_today_count) a->due_filter = 0;
+    if (a->due_filter == 2 && !a->overdue_count) a->due_filter = 0;
 }
 
 void tp_store_reload(tp_app *a) {
     a->count = 0;
     scan_subdirs(a);
-    if (!a->show_archive) {
+    if (a->view == TP_VIEW_NOTES) {
         scan_flat(a, a->notes, "");
-    } else {
+    } else if (a->view == TP_VIEW_ARCHIVE) {
         if (a->cat_filter == TP_CAT_ALL || a->cat_filter == TP_CAT_NONE)
             scan_flat(a, a->archive, "");        /* 未分类的归档 */
         for (int c = 0; c < a->cat_count; c++) {
@@ -536,6 +609,8 @@ void tp_store_reload(tp_app *a) {
             scan_flat(a, dir, a->cats[c]);
         }
         if (a->cat_filter >= a->cat_count) a->cat_filter = TP_CAT_ALL;
+    } else {
+        scan_flat(a, a->trash, "");
     }
 
     qsort(a->items, (size_t)a->count, sizeof(tp_note), cmp_note);
@@ -705,8 +780,8 @@ bool tp_load_body(tp_app *a, int index) {
 
     size_t fl = 0;
     int color = n->color;
-    bool pinned = n->pinned, ontop = a->ontop;
-    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &fl);
+    bool pinned = n->pinned, ontop = a->ontop, sticker = n->sticker;
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &fl);
 
     if (fl > 0 && fl < sizeof a->front) {
         memcpy(a->front, buf, fl);
@@ -781,13 +856,11 @@ bool tp_create_note(tp_app *a, char *out, size_t cap) {
 bool tp_delete_note(tp_app *a, int index) {
     if (index < 0 || index >= a->count) return false;
 
-    char src[TP_PATH_CAP], dst[TP_PATH_CAP], alt[TP_PATH_CAP];
+    char src[TP_PATH_CAP], dst[TP_PATH_CAP], target[TP_PATH_CAP];
     snprintf(src, sizeof src, "%s", a->items[index].path);
     snprintf(dst, sizeof dst, "%.400s/%.95s", a->trash, a->items[index].name);
-    snprintf(alt, sizeof alt, "%.470s.%lld", dst, (long long)time(NULL));
+    unique_path(dst, target, sizeof target);
 
-    long long mt = 0;
-    const char *target = file_mtime(dst, &mt) ? alt : dst;
     if (rename(src, target) != 0) return false;
 
     /* 记下这次移动：5 秒内可以反向 rename 撤销（trash 里同名时 target 带时间戳） */
@@ -831,13 +904,11 @@ bool tp_undo_delete(tp_app *a) {
 /* 便签在 notes/ 与 notes/archive/ 之间搬动。 */
 static bool move_note(tp_app *a, int index, const char *to_dir) {
     if (index < 0 || index >= a->count) return false;
-    char src[TP_PATH_CAP], dst[TP_PATH_CAP], alt[TP_PATH_CAP];
+    char src[TP_PATH_CAP], dst[TP_PATH_CAP], target[TP_PATH_CAP];
     snprintf(src, sizeof src, "%s", a->items[index].path);
     snprintf(dst, sizeof dst, "%.400s/%.95s", to_dir, a->items[index].name);
-    snprintf(alt, sizeof alt, "%.460s.%lld", dst, (long long)time(NULL));
     if (strcmp(src, dst) == 0) return true;
-    long long mt = 0;
-    const char *target = file_mtime(dst, &mt) ? alt : dst;
+    unique_path(dst, target, sizeof target);
     if (rename(src, target) != 0) return false;
     if (a->editor_open && strcmp(a->items[index].name, a->editor_name) == 0) a->editor_open = false;
     a->dirty = false;
@@ -860,15 +931,9 @@ bool tp_archive_note(tp_app *a, int index, const char *cat) {
 
 bool tp_unarchive_note(tp_app *a, int index) { return move_note(a, index, a->notes); }
 
-int tp_count_category(tp_app *a, const char *cat) {
-    char dir[TP_PATH_CAP];
-    if (cat && cat[0]) {
-        char nm[TP_CAT_LEN];
-        name_from_utf8(cat, nm, sizeof nm);
-        snprintf(dir, sizeof dir, "%.400s/%s", a->archive, nm);
-    } else {
-        snprintf(dir, sizeof dir, "%s", a->archive);
-    }
+/* ---- 回收站 ---- */
+
+static int count_md_dir(const char *dir) {
     int n = 0;
 #ifdef _WIN32
     char pat[TP_PATH_CAP];
@@ -886,13 +951,97 @@ int tp_count_category(tp_app *a, const char *cat) {
     if (d) {
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
-            size_t nl = strlen(e->d_name);
-            if (nl > 3 && strcmp(e->d_name + nl - 3, ".md") == 0) n++;
+            size_t nl = strlen(e->name);
+            if (nl > 3 && strcmp(e->name + nl - 3, ".md") == 0) n++;
         }
         closedir(d);
     }
 #endif
     return n;
+}
+
+/* 清掉撤销记录（删除目标已改变） */
+static void clear_undo(tp_app *a) {
+    a->undo_src[0] = 0;
+    a->undo_dst[0] = 0;
+    a->undo_until = 0;
+}
+
+/* 从回收站还回到 notes\；同名时加 -时间戳，不覆盖现有便签 */
+bool tp_restore_note(tp_app *a, int index) {
+    if (index < 0 || index >= a->count) return false;
+    char src[TP_PATH_CAP], dst[TP_PATH_CAP], target[TP_PATH_CAP];
+    snprintf(src, sizeof src, "%s", a->items[index].path);
+    snprintf(dst, sizeof dst, "%.400s/%.95s", a->notes, a->items[index].name);
+    unique_path(dst, target, sizeof target);
+    if (rename(src, target) != 0) return false;
+    clear_undo(a);                 /* 撤销目标已经改变 */
+    a->selected = -1;
+    tp_store_reload(a);
+    return true;
+}
+
+/* 彻底删除一份回收站文件（不可恢复） */
+bool tp_purge_note(tp_app *a, int index) {
+    if (index < 0 || index >= a->count) return false;
+    char path[TP_PATH_CAP];
+    snprintf(path, sizeof path, "%s", a->items[index].path);
+    if (remove(path) != 0) return false;
+    if (strcmp(path, a->undo_dst) == 0) clear_undo(a);
+    a->selected = -1;
+    tp_store_reload(a);
+    return true;
+}
+
+int tp_count_trash(tp_app *a) { return count_md_dir(a->trash); }
+
+int tp_empty_trash(tp_app *a) {
+    int n = 0;
+    const char *dir = a->trash;
+#ifdef _WIN32
+    char pat[TP_PATH_CAP];
+    snprintf(pat, sizeof pat, "%.400s/*.md", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char p[TP_PATH_CAP];
+            snprintf(p, sizeof p, "%.400s/%.95s", dir, fd.cFileName);
+            if (remove(p) == 0) n++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            size_t nl = strlen(e->name);
+            if (nl <= 3 || strcmp(e->name + nl - 3, ".md") != 0) continue;
+            char p[TP_PATH_CAP];
+            snprintf(p, sizeof p, "%.400s/%.95s", dir, e->name);
+            if (remove(p) == 0) n++;
+        }
+        closedir(d);
+    }
+#endif
+    clear_undo(a);
+    a->selected = -1;
+    tp_store_reload(a);
+    return n;
+}
+
+int tp_count_category(tp_app *a, const char *cat) {
+    char dir[TP_PATH_CAP];
+    if (cat && cat[0]) {
+        char nm[TP_CAT_LEN];
+        name_from_utf8(cat, nm, sizeof nm);
+        snprintf(dir, sizeof dir, "%.400s/%s", a->archive, nm);
+    } else {
+        snprintf(dir, sizeof dir, "%s", a->archive);
+    }
+    return count_md_dir(dir);
 }
 
 int tp_count_archived(tp_app *a) {
@@ -919,7 +1068,7 @@ bool tp_set_color(tp_app *a, int index, int color) {
 
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, &fl);
 
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
@@ -976,11 +1125,12 @@ static void front_apply_flag(char *front, size_t cap, const char *key, bool on) 
     snprintf(front, cap, "%s", out);
 }
 
-/* 写一个 front matter 标记：pinned（列表排序）/ ontop（便签窗口钉住） */
+/* 写一个 front matter 标记：pinned（列表排序）/ ontop（窗口钉住）/ sticker（桌面贴纸） */
 static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
     if (index < 0 || index >= a->count) return false;
     tp_note *n = &a->items[index];
     if (strcmp(key, "ontop") == 0) n->ontop = on;
+    else if (strcmp(key, "sticker") == 0) n->sticker = on;
     else n->pinned = on;
 
     if (a->editor_open && index == a->editor_index) {
@@ -993,7 +1143,7 @@ static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
     if (!buf) return false;
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, &fl);
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
         memcpy(front, buf, fl);
@@ -1017,6 +1167,11 @@ bool tp_set_ontop(tp_app *a, int index, bool ontop) {
     bool ok = set_note_flag(a, index, "ontop", ontop);
     a->ontop = ontop;
     return ok;
+}
+
+/* 桌面贴纸形态：无标题栏 + 半透明 + 不抢焦点，状态存 front matter */
+bool tp_set_sticker(tp_app *a, int index, bool on) {
+    return set_note_flag(a, index, "sticker", on);
 }
 
 static bool contains_ci(const char *hay, const char *needle) {
