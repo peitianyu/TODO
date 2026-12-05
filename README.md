@@ -1,55 +1,125 @@
-# Todo+ 便签（Windows）
+<div align="center">
 
-Win11 便签风格的桌面便签：一列便签，点开是独立窗口；数据就是普通 Markdown 文件，边写边自动保存。
+# Todo+ 便签
+
+**一列便签，点开就是一张纸。数据是你自己的 Markdown 文件。**
+
+Win11 便签的正经替代：卡片墙 + 独立便签窗口 + 桌面贴纸 + 托盘常驻。
+单文件 exe，没有账号、没有云、没有数据库。
+
+<img src="doc/screenshots/list.png" width="430" alt="便签列表：搜索、逾期/今日/#标签 筛选、卡片上的待办数">
+
+</div>
+
+## 为什么值得换
+
+|  |  |
+|---|---|
+| **数据就是文件** | 一条便签一个 `.md`，颜色 / 置顶 / 贴纸写在 front matter 里。任何编辑器能打开，同步盘、Git、`grep` 都能用 |
+| **待办写在正文里** | `☐` `☑` `✘` 三个符号就是待办状态，不用新建条目、不用切页面，`Ctrl+Enter` 就地打勾 |
+| **超时自己变红** | 行尾写 `@started(…)` `@est(30m)`，超过预计时间后**这一行在正文里整行标红**，不用盯列表 |
+| **贴纸挂桌面** | 任意便签一键切成贴纸：无标题栏、不抢焦点、总在最上层，就是一张真的便利贴 |
+| **随手唤起来** | 常驻托盘，`Ctrl+Alt+N` 在任意程序里唤起列表；关掉只是收进托盘 |
+| **分享是一张图** | `…` → 复制为图片：无标题栏渲染一帧写进剪贴板，直接粘到微信 / Slack |
+| **一个 exe** | 内嵌 CUI 渲染库，无 Electron、无运行时、无安装包，双击就跑 |
+
+## 看一眼
+
+<table>
+<tr>
+<td width="62%"><img src="doc/screenshots/note.png" alt="便签窗口"><br>
+<sub><b>便签</b>：首行即标题，任务 / 列表 / 引用 / 行内样式直接写、直接显示；倒数第二行是超时任务，整行标红</sub></td>
+<td width="38%"><img src="doc/screenshots/sticker.png" alt="桌面贴纸"><br>
+<sub><b>贴纸</b>：无标题栏、不抢焦点、总在最上层，约 92% 不透明</sub></td>
+</tr>
+</table>
+
+<img src="doc/screenshots/help.png" width="520" alt="快捷键面板">
+
+<sub><b>快捷键面板</b>：底栏一个 <code>?</code> 按钮或 <code>F1</code> 打开，只列当前场景用得上的键，键帽就是文档里那些组合。</sub>
+
+**界面上还藏着这些**
+
+- 卡片悬停才浮出删除按钮，平时不吵
+- 删错了：底栏 5 秒内点「撤销」
+- 右键卡片 → 归档到分类 / 置顶
+- 键盘 `↑` `↓` 选、`Enter` 开、`Del` 删
+- 窗口位置和大小记在 `state\windows\`，下次回到原处
+- 贴纸不抢焦点，写代码时挂在旁边不打断输入
+
+## 便签里能写什么
+
+| 语法 | 效果 |
+|---|---|
+| 第一行 | 标题，1.7 倍字号加粗 |
+| `☐ 任务` / `- [ ]` | 未完成；`Ctrl+Enter` 打勾，打在标题行则**新建**一条任务 |
+| `☑` / `✘` | 已完成 / 已取消（红叉） |
+| `**粗**` `*斜*` `<u>下划线</u>` `~~删除~~` `` `代码` `` | 行内样式，输入即渲染 |
+| `# 标题` `- 列表` `1. 列表` `> 引用` | 块级样式 |
+| `@due(2026-12-05)` | 到期日，列表顶部出现「今日 / 逾期」筛选 chip |
+| `@est(30m)` `@started(…)` | 预计耗时与计时，超时整行标红 |
+| `#工作` `#生活` | 标签，列表顶部变成筛选 chip |
+| 图片 | `Ctrl+V` 粘贴位图 → 存 `notes/assets/` → 正文内联 |
+| Markdown 标记 | 只在光标那一行淡显，其余行收起，写作时不碍眼 |
+
+## 快捷键
+
+底栏右下角 `?` 或 `F1` 打开完整面板，下面是最常用的：
+
+| 键 | 作用 | 键 | 作用 |
+|---|---|---|---|
+| `Ctrl+N` | 新建便签 | `Ctrl+Enter` | 打勾 / 新建任务 |
+| `Ctrl+F` | 搜索 | `Alt+D` | 完成 ⇄ 未完成 |
+| `↑` `↓` | 选择便签 | `Alt+C` | 取消 ⇄ 恢复 |
+| `Enter` | 打开 | `Alt+S` | 开始 / 停止计时 |
+| `Del` | 删除 | `Alt+E` | 预计耗时 15m→2h→删除 |
+| `Esc` | 清空搜索 / 筛选 | `Alt+Shift+A` | 归档已完成 |
+| `Ctrl+Alt+N` | 任意程序里唤起列表 | `Ctrl+B/I/U` | 粗体 / 斜体 / 下划线 |
+| `F1` | 快捷键面板 | `Ctrl+V` | 粘贴图片 |
+
+## 数据长什么样
+
+`notes\20261205-083000.md`：
+
+```markdown
+---
+color: yellow
+pinned: true
+---
+本周工作
+☐ 写周会材料 #工作 @due(2026-12-05)
+☑ 评审接口文档
+☐ 修导出乱码 @started(2026-12-05T07:00:00) @est(30m)
+> 周五前给结论
+```
+
+- 便签：`bin\notes\`（一便签一个 `.md`）
+- 归档：`bin\notes\archive\<分类>\`
+- 回收站：`bin\trash\`（可还原、可彻底删除）
+- 图片：`bin\notes\assets\`
+- 窗口位置：`bin\state\windows\`
+- 换数据目录：设环境变量 `TODOPLUS_DIR`
+
+## 构建
+
+需要 gcc（MSYS2 / mingw-w64）。CUI 已内嵌在 `third_party\cui\`，构建不依赖工程目录外的任何东西。
 
 ```powershell
-.\build-win.ps1 lib        # 第一次：用 gcc 编译内嵌的 CUI → lib/libcui.a
-.\build-win.ps1 dev        # 迭代 → bin/app_dev.exe
-.\build-win.ps1 release    # 发布 → bin/app.exe
+.\build-win.ps1 lib        # 第一次：编译内嵌的 CUI → lib\libcui.a
+.\build-win.ps1 dev        # 迭代 → bin\app_dev.exe
+.\build-win.ps1 release    # 发布 → bin\app.exe
 .\build-win.ps1 test       # 文件层回归测试
 ```
 
-便签存在 `bin\notes\`（一便签一个 `.md`），删除的进 `bin\trash\`。
-CUI 已内嵌在 `third_party\cui\`，构建不需要工程目录外的任何东西。
-
-## 目录
-
-```
-todo/
-├─ build-win.ps1        Windows 构建（lib / dev / release / test / shot / clean）
-├─ build.sh             Linux / WSL 构建（gcc 编库，tcc 编上层）
-├─ src/                 应用源码
-│  ├─ main.c            窗口、启动、单实例
-│  ├─ ui.c              列表与便签界面
-│  ├─ store.c           便签文件读写（Markdown + front matter）
-│  ├─ image.c           粘贴图片落盘
-│  ├─ window.c          窗口位置/大小记忆（state\windows）
-│  ├─ app.h             共享类型与内部接口
-│  └─ app.rc app.ico    图标资源（由 scripts/make-icon.ps1 生成）
-├─ tests/test_store.c   文件层回归测试
-├─ scripts/             辅助脚本
-│  ├─ make-icon.ps1     生成 src/app.ico
-│  ├─ shot-menu.ps1     真实鼠标点「…」后截图
-│  ├─ shot-demo.sh      Linux：Xvfb 里渲染演示截图
-│  ├─ test-keys.ps1     Markdown 快捷键回读验证
-│  ├─ verify.ps1        逐项功能验证（真实窗口 + 真实输入）
-│  ├─ hammer.ps1        反复交互压测，抓崩溃
-│  └─ window.ps1        找窗口 / 移动 / 置顶（被上面几个脚本引用）
-├─ third_party/cui/     内嵌的 CUI 库（版本与本地补丁见 VENDOR.md）
-├─ doc/                 功能清单、构建说明
-│  └─ archive/          早期设计与任务拆分（仅存档）
-├─ lib/                 libcui.a 输出（不入库）
-├─ build/               编译中间产物（不入库）
-└─ bin/                 可执行文件 + 便签数据（不入库）
-```
+Linux / WSL 用 `./build.sh lib|dev|release|test`。
 
 ## 文档
 
 | 文件 | 内容 |
 |---|---|
-| [`doc/features.md`](doc/features.md) | **功能清单 + 需求池**（需求主档，增删改先改这里） |
-| [`doc/architecture.md`](doc/architecture.md) | **代码架构**：分层、进程模型、状态与数据模型、关键数据流、可演进切口 |
+| [`doc/features.md`](doc/features.md) | 功能清单 + 需求池（需求主档，增删改先改这里） |
+| [`doc/architecture.md`](doc/architecture.md) | 代码架构：分层、进程模型、状态与数据模型、关键数据流、可演进切口 |
+| [`doc/shortcuts.md`](doc/shortcuts.md) | 快捷键面板的设计与实测记录 |
 | [`doc/build.md`](doc/build.md) | 构建、验证脚本、数据目录、对 CUI 的本地修改 |
-| [`doc/shortcuts.md`](doc/shortcuts.md) | **快捷键可发现性设计稿**（`F1` 面板 / 底栏入口，未实现） |
 | [`third_party/cui/VENDOR.md`](third_party/cui/VENDOR.md) | 内嵌 CUI 的版本、保留范围、本地补丁、升级步骤 |
 | [`doc/archive/`](doc/archive/) | 初版设计（Todo+ 能力对齐）、v2 设计、任务拆分、CUI 最小模板说明 |

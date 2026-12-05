@@ -217,8 +217,19 @@ static void help_dialog(cui_ctx *ui, tp_app *a, bool for_note) {
     if (!a->help_open || a->export_mode) return;
     const tp_hint_group *groups = for_note ? NOTE_GROUPS : LIST_GROUPS;
     int gn = for_note ? TP_HINT_N(NOTE_GROUPS) : TP_HINT_N(LIST_GROUPS);
-    cui_dialog(ui, "快捷键", &a->help_open, .width = 300) {
-        cui_scroll(ui, .id = "help-list", .height = CUI_PX(for_note ? 290 : 164), .pad = 0, .gap = 0) {
+    /* 内容高：组标题 20 + 行 24 + 组间 10；窗口不够高时滚动，够高就一屏给完 */
+    float need = 0;
+    for (int g = 0; g < gn; g++) need += 20 + groups[g].count * 24 + (g ? 10 : 0);
+    cui_vec2 vp = cui_viewport_size(ui);
+    float maxh = vp.y - 150;
+    if (maxh < 160) maxh = 160;
+    float vh = need < maxh ? need : maxh;
+    cui_size vh_sz = { CUI_SIZE_FIXED, vh };
+    float w = vp.x - 80;
+    if (w > 320) w = 320;
+    if (w < 260) w = 260;
+    cui_dialog(ui, "快捷键", &a->help_open, .width = w) {
+        cui_scroll(ui, .id = "help-list", .height = vh_sz, .pad = 0, .gap = 0) {
             cui_column(ui, .width = CUI_FILL, .gap = 10) {
                 for (int g = 0; g < gn; g++) {
                     cui_column(ui, .width = CUI_FILL, .gap = 4) {
