@@ -9,7 +9,12 @@ using System;
 using System.Runtime.InteropServices;
 public static class TpOp {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int d, int e);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, ref RECT r);
@@ -58,6 +63,19 @@ if ($h -eq [IntPtr]::Zero) { throw "window not found" }
 Start-Sleep -Milliseconds 800
 [void][TpOp]::SetForegroundWindow($h)
 Start-Sleep -Milliseconds 300
+$scale = [TpOp]::GetDpiForWindow($h) / 96.0
+
+function Click-Client([int]$lx, [int]$ly) {
+    $pt = New-Object TpOp+POINT
+    $pt.X = [int]($lx * $scale); $pt.Y = [int]($ly * $scale)
+    [void][TpOp]::ClientToScreen($h, [ref]$pt)
+    [void][TpOp]::SetCursorPos($pt.X, $pt.Y)
+    Start-Sleep -Milliseconds 200
+    [TpOp]::mouse_event(0x0002, 0, 0, 0, 0)
+    Start-Sleep -Milliseconds 60
+    [TpOp]::mouse_event(0x0004, 0, 0, 0, 0)
+    Start-Sleep -Milliseconds 400
+}
 
 function Read-Alpha {
     $col = 0; $al = 0; $fl = 0
@@ -75,7 +93,7 @@ function Send-AltO {
     [TpOp]::keybd_event(0x4F, 0, 2, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 50
     [TpOp]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 450
+    Start-Sleep -Milliseconds 700    # 让窗口重绘稳定，连按两次才不会被吞
 }
 
 function Shot-Screen([string]$name) {
@@ -94,27 +112,57 @@ function Shot-Screen([string]$name) {
 
 Write-Host ("alpha start : {0}" -f (Read-Alpha))
 if ($Sticker) {
-    Write-Host "sticker + opacity:70 -> expect 179 (70%)"
+    Write-Host "sticker + opacity:70 -> expect 178 (70%)"
     Shot-Screen "opacity-sticker.png"
     Start-Sleep -Milliseconds 200
     Stop-Process -Id $p.Id -Force
     Write-Host "done"
     return
 }
+
+# Alt+O 是「透明 ⇄ 不透明」：没设过就切到 80%，再按回 100%，且不写 front matter
 Send-AltO
-Write-Host ("alpha Alt+O : {0}  (90% -> 229)" -f (Read-Alpha))
+Write-Host ("alpha Alt+O : {0}  (default 80% -> 204)" -f (Read-Alpha))
 Send-AltO
-Write-Host ("alpha Alt+O : {0}  (80% -> 204)" -f (Read-Alpha))
-Shot-Screen "opacity-80.png"
+Write-Host ("alpha Alt+O : {0}  (back to 100% -> 255)" -f (Read-Alpha))
 
 $md = [IO.File]::ReadAllText($note)
 $hit = ($md -split "`n" | Where-Object { $_ -like "opacity:*" }) -join ""
-Write-Host ("front matter: {0}" -f $(if ($hit) { $hit } else { "(none)" }))
+Write-Host ("front matter after Alt+O: {0}  (expected none)" -f $(if ($hit) { $hit } else { "(none)" }))
 
-Send-AltO   # 70
-Send-AltO   # 60
-Send-AltO   # 100
-Write-Host ("alpha back  : {0}  (100% -> not layered / 255)" -f (Read-Alpha))
+# 滑条：点「…」打开菜单，把滑块从 100% 拖到约 50%
+function Drag-Slider([int]$x1, [int]$y1, [int]$x2, [int]$y2) {
+    $a = New-Object TpOp+POINT
+    $a.X = [int]($x1 * $scale); $a.Y = [int]($y1 * $scale)
+    [void][TpOp]::ClientToScreen($h, [ref]$a)
+    [void][TpOp]::SetCursorPos($a.X, $a.Y)
+    Start-Sleep -Milliseconds 250
+    [TpOp]::mouse_event(0x0002, 0, 0, 0, 0)
+    Start-Sleep -Milliseconds 150
+    $b = New-Object TpOp+POINT
+    $b.X = [int]($x2 * $scale); $b.Y = [int]($y2 * $scale)
+    [void][TpOp]::ClientToScreen($h, [ref]$b)
+    [void][TpOp]::SetCursorPos($b.X, $b.Y)
+    Start-Sleep -Milliseconds 350
+    [TpOp]::mouse_event(0x0004, 0, 0, 0, 0)
+    Start-Sleep -Milliseconds 400
+}
+
+Click-Client 278 15      # 「…」
+Start-Sleep -Milliseconds 500
+Shot-Screen "opacity-menu.png"
+Drag-Slider 266 106 180 106
+Write-Host ("alpha after drag : {0}  (~50% -> 127)" -f (Read-Alpha))
+Shot-Screen "opacity-50.png"
+
+$md = [IO.File]::ReadAllText($note)
+$hit = ($md -split "`n" | Where-Object { $_ -like "opacity:*" }) -join ""
+Write-Host ("front matter after drag: {0}  (expected opacity: 50)" -f $(if ($hit) { $hit } else { "(none)" }))
+
+Send-AltO
+Write-Host ("alpha Alt+O : {0}  (hide -> 255)" -f (Read-Alpha))
+Send-AltO
+Write-Host ("alpha Alt+O : {0}  (show again -> 127)" -f (Read-Alpha))
 
 Start-Sleep -Milliseconds 300
 Stop-Process -Id $p.Id -Force

@@ -361,6 +361,11 @@ void tp_apply_opacity(int pct) {
 #endif
 }
 
+/* 当前窗口的透明度百分比：0 表示不透明（贴纸自己那层半透明不算在内） */
+int tp_get_opacity(void) {
+    return g_opacity;
+}
+
 /* 桌面贴纸：半透明 + 总在最上 + 不抢焦点（点它不激活）；关掉时恢复普通窗口 */
 void tp_apply_sticker(bool on) {
 #ifdef _WIN32

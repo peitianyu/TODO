@@ -29,15 +29,6 @@ static bool point_in_pad(cui_rect r, cui_vec2 p, float pad) {
 }
 
 /* 便签配色块：点击选中该颜色。 */
-/* 窗口透明度档位：100 → 90 → 80 → 70 → 60 → 100（0 表示没设，按 100 算） */
-static int next_opacity(int cur) {
-    if (cur <= 0 || cur >= 100) return 90;
-    if (cur > 80) return 80;
-    if (cur > 70) return 70;
-    if (cur > 60) return 60;
-    return 100;
-}
-
 static bool color_swatch(cui_ctx *ui, int c, bool active) {    const cui_color *pal = tp_palette();
     cui_card_opts co = { .hoverable = true, .pad = 1, .width = CUI_PX(22), .height = CUI_PX(22) };
     bool clicked = cui_card_begin(ui, &co);
@@ -190,7 +181,7 @@ static const tp_key_hint HINTS_FORMAT[] = {
     { "Ctrl Shift Q", "引用" },
 };
 static const tp_key_hint HINTS_WINDOW[] = {
-    { "Alt O",     "窗口透明度循环" },
+    { "Alt O",     "透明 ⇄ 不透明（按滑条设的值）" },
     { "Ctrl V",     "粘贴图片" },
     { "Ctrl Alt N", "唤起便签列表" },
     { "Esc",        "关闭本面板" },
@@ -723,11 +714,12 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     bool export_mode = a->export_mode;   /* 导出一帧：不画标题栏与底栏 */
     bool help_was = a->help_open;
     if (cui_key_pressed(ui, CUI_KEY_F1)) a->help_open = !a->help_open;
-    /* Alt+O：透明度循环，想看清下面的窗口时随时按；贴纸形态也能用 */
+    /* Alt+O：透明 ⇄ 不透明（记住滑条设的值，按一下切过去，再按一下回来；不动 front matter） */
     if (!export_mode && a->count && cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_O)) {
-        int nxt = next_opacity(a->items[0].opacity);
-        tp_set_opacity(a, 0, nxt);
-        tp_apply_opacity(nxt);
+        int now = tp_get_opacity();
+        int set = a->items[0].opacity;
+        if (set < 20) set = 80;             /* 还没设过：默认切到 80% */
+        tp_apply_opacity(now <= 0 || now >= 100 ? set : 100);
     }
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = pal[color]) {
@@ -768,13 +760,14 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                     }
                     cui_menu_separator(ui);
                     {
-                        int opct = a->items[0].opacity > 0 ? a->items[0].opacity : 100;
-                        char op[32];
-                        snprintf(op, sizeof op, "透明度 %d%%", opct);
-                        if (cui_menu_item(ui, op, .icon = CUI_ICON_EYE)) {
-                            int nxt = next_opacity(a->items[0].opacity);
-                            tp_set_opacity(a, 0, nxt);
-                            tp_apply_opacity(nxt);
+                        /* 滑条：可直接拖到任意百分比；拖动时只改窗口，松手才写 front matter */
+                        float opv = (float)(a->items[0].opacity > 0 ? a->items[0].opacity : 100);
+                        if (cui_slider(ui, "透明度", &opv, 20, 100, .step = 5, .show_value = true,
+                                       .format = "%.0f%%", .width = CUI_PX(146))) {
+                            int v = (int)(opv + 0.5f);
+                            a->items[0].opacity = v >= 100 ? 0 : v;
+                            tp_apply_opacity(v);
+                            a->opacity_dirty = true;
                         }
                     }
                     if (cui_menu_item(ui, "桌面贴纸", .icon = CUI_ICON_LAYERS,
@@ -925,5 +918,10 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     help_dialog(ui, a, true);
     /* 面板关掉后把焦点还给正文，接着能继续打 */
     if (help_was && !a->help_open) a->focus_editor = true;
+    /* 透明度滑条松手（或菜单已关）才落盘，拖动时不会每帧写文件 */
+    if (a->opacity_dirty && !cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+        a->opacity_dirty = false;
+        tp_set_opacity(a, 0, a->items[0].opacity > 0 ? a->items[0].opacity : 100);
+    }
     if (a->dirty && now - a->dirty_at > 0.5) tp_save_body(a);
 }

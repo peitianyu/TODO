@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not ("ShotWin4" -as [type])) {
+Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -57,9 +58,9 @@ try {
     } else {
     $scale = [ShotWin4]::GetDpiForWindow($h) / 96.0
     $pt = New-Object ShotWin4+POINT
-    $pt.X = [int](313 * $scale)
-    $pt.Y = [int](20 * $scale)
-    if ($Close) { $pt.X = [int](363 * $scale) }
+    $pt.X = [int](278 * $scale)   # 「…」中心：标题栏右侧三钮靠左那个
+    $pt.Y = [int](15 * $scale)
+    if ($Close) { $pt.X = [int](357 * $scale) }
     [void][ShotWin4]::ClientToScreen($h, [ref]$pt)
     Write-Host "click at screen $($pt.X),$($pt.Y)"
 

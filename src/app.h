@@ -103,6 +103,7 @@ typedef struct {
     bool copy_failed;
     /* 快捷键面板：F1 或底栏 ? 打开；不落盘 */
     bool help_open;
+    bool opacity_dirty;               /* 滑条还在拖：先只改窗口，松手再落盘 */
     /* 删除可撤销：只保留最近一次，5 秒内把文件从 trash 移回原位 */
     char undo_src[TP_PATH_CAP];       /* 原路径 */
     char undo_dst[TP_PATH_CAP];       /* 实际移到 trash 的路径（重名时带时间戳） */
@@ -202,6 +203,7 @@ void tp_close_window(void);
 void tp_set_topmost(bool on);
 void tp_apply_sticker(bool on);      /* 贴纸窗口：半透明 + 总在最上 + 不抢焦点 + 啻边 */
 void tp_apply_opacity(int pct);      /* 窗口透明度（贴纸默认 92，设了就听 pct） */
+int  tp_get_opacity(void);           /* 当前窗口透明度百分比（0 = 不透明） */
 void tp_focus_list_window(void);
 void tp_ui_request_caret(int line, int col);
 
