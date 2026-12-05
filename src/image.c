@@ -63,10 +63,60 @@ bool tp_save_clipboard_image(const char *path) {
     CloseClipboard();
     return ok;
 }
+
+/* 把 RGBA（自上而下）装成 32bpp DIB 放进剪贴板；CF_DIB 是聊天工具最通用的格式 */
+bool tp_clipboard_set_rgba(const unsigned char *rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return false;
+    size_t stride = (size_t)w * 4;
+    size_t img = stride * (size_t)h;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + img);
+    if (!mem) return false;
+    BITMAPINFOHEADER *bi = (BITMAPINFOHEADER *)GlobalLock(mem);
+    if (!bi) {
+        GlobalFree(mem);
+        return false;
+    }
+    bi->biSize = sizeof *bi;
+    bi->biWidth = w;
+    bi->biHeight = h;              /* 正数：DIB 自下而上 */
+    bi->biPlanes = 1;
+    bi->biBitCount = 32;
+    bi->biCompression = BI_RGB;
+    bi->biSizeImage = (DWORD)img;
+    bi->biXPelsPerMeter = bi->biYPelsPerMeter = 0;
+    bi->biClrUsed = bi->biClrImportant = 0;
+
+    unsigned char *dst = (unsigned char *)(bi + 1);
+    for (int y = 0; y < h; y++) {
+        const unsigned char *src = rgba + (size_t)(h - 1 - y) * stride;
+        unsigned char *row = dst + (size_t)y * stride;
+        for (int x = 0; x < w; x++) {
+            row[x * 4 + 0] = src[x * 4 + 2];   /* B */
+            row[x * 4 + 1] = src[x * 4 + 1];   /* G */
+            row[x * 4 + 2] = src[x * 4 + 0];   /* R */
+            row[x * 4 + 3] = 255;              /* 分享出去不透明，免得被当成透明图 */
+        }
+    }
+    GlobalUnlock(mem);
+
+    if (!OpenClipboard(NULL)) {
+        GlobalFree(mem);
+        return false;
+    }
+    EmptyClipboard();
+    bool ok = SetClipboardData(CF_DIB, mem) != NULL;   /* 成功后内存归系统 */
+    CloseClipboard();
+    if (!ok) GlobalFree(mem);
+    return ok;
+}
 #else
 bool tp_clipboard_has_image(void) { return false; }
 bool tp_clipboard_has_text(void) { return false; }
 bool tp_save_clipboard_image(const char *path) { (void)path; return false; }
+bool tp_clipboard_set_rgba(const unsigned char *rgba, int w, int h) {
+    (void)rgba; (void)w; (void)h;
+    return false;
+}
 #endif
 
 /* assets/<便签名>-<时间戳>.png，rel 是写进 Markdown 的相对路径。 */

@@ -95,6 +95,11 @@ typedef struct {
     int  pending_delete;
     bool pending_purge;               /* 确认框里是「彻底删除」（回收站视图） */
     bool confirm_empty;               /* 「清空回收站」确认框 */
+    /* 导出图片：先无标题栏渲染一帧，再截图进剪贴板 */
+    bool export_request;
+    bool export_mode;
+    double copy_ok_at;                /* 最近一次「复制为图片」的时间 */
+    bool copy_failed;
     /* 删除可撤销：只保留最近一次，5 秒内把文件从 trash 移回原位 */
     char undo_src[TP_PATH_CAP];       /* 原路径 */
     char undo_dst[TP_PATH_CAP];       /* 实际移到 trash 的路径（重名时带时间戳） */
@@ -169,6 +174,8 @@ bool tp_clipboard_has_text(void);
 #endif
 /* 把剪贴板里的位图存成 PNG */
 bool tp_save_clipboard_image(const char *path);
+/* 把 RGBA 像素（自上而下）放进剪贴板，供粘贴分享 */
+bool tp_clipboard_set_rgba(const unsigned char *rgba, int w, int h);
 
 const cui_color *tp_palette(void);
 const char *tp_color_name(int c);

@@ -390,6 +390,18 @@ void tp_open_note_window(tp_app *a, int index) {
 #endif
 }
 
+/* 把当前渲染帧（不含导出时隐藏的标题栏）写入剪贴板 */
+static bool copy_window_image(cui_app *win, cui_ctx *ui) {
+    const cui_draw_data *dd = cui_get_draw_data(ui);
+    if (!dd) return false;
+    int w = dd->width_px, h = dd->height_px;
+    if (w <= 0 || h <= 0) return false;
+    unsigned char *px = calloc((size_t)w * (size_t)h, 4);
+    bool ok = px && cui_app_screenshot(win, px, w, h) && tp_clipboard_set_rgba(px, w, h);
+    free(px);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     const char *shot = NULL;
     const char *note_path = NULL;
@@ -402,6 +414,7 @@ int main(int argc, char **argv) {
     bool dark = false, gpu = false;
     bool start_archive = false;
     bool start_trash = false;
+    bool copy_png = false;
     int click_x = -1, click_y = -1;
     int rclick_x = -1, rclick_y = -1;
 
@@ -418,11 +431,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--rclick") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &rclick_x, &rclick_y);
         else if (!strcmp(argv[i], "--archive")) start_archive = true;
         else if (!strcmp(argv[i], "--trash")) start_trash = true;
+        else if (!strcmp(argv[i], "--copy-png")) copy_png = true;
         else if (!strcmp(argv[i], "--dark")) dark = true;
         else if (!strcmp(argv[i], "--gpu")) gpu = true;
         else {
             fprintf(stderr, "用法: %s [--shot out.png] [--frames N] [--open N] [--caret L:C] [--hover N] "
-                            "[--note PATH] [--click X:Y] [--rclick X:Y] [--archive] [--trash] [--spawn N] "
+                            "[--note PATH] [--click X:Y] [--rclick X:Y] [--archive] [--trash] [--copy-png] [--spawn N] "
                             "[--focus-list] [--dark] [--gpu]\n",
                     argv[0]);
             return 2;
@@ -491,9 +505,9 @@ int main(int argc, char **argv) {
         .height = note_mode ? 420 : 700,
         .placement = have_place ? &place : NULL,
         .custom_title_bar = true,
-        .hidden = shot != NULL,
-        .continuous = shot != NULL,
-        .no_vsync = shot != NULL,
+        .hidden = shot != NULL || copy_png,
+        .continuous = shot != NULL || copy_png,
+        .no_vsync = shot != NULL || copy_png,
         .theme = dark ? CUI_THEME_DARK : CUI_THEME_LIGHT,
         .renderer = gpu ? CUI_RENDERER_GPU : CUI_RENDERER_AUTO,
         .accent = CUI_ACCENT_AMBER,
@@ -544,6 +558,8 @@ int main(int argc, char **argv) {
     char last_title[240] = "";
     cui_window_placement last_place;
     bool have_last_place = false;
+    int frame_no = 0;
+    bool export_pending = false;
     while (cui_app_frame(win)) {
         if (note_mode) {
             char t[240];
@@ -564,6 +580,26 @@ int main(int argc, char **argv) {
                 last_place = pl;
                 have_last_place = true;
             }
+        }
+        frame_no++;
+        if (copy_png && frame_no == 2) app.export_request = true;   /* 与菜单点击同一条路 */
+        if (!shot) {
+            if (app.export_request) {
+                app.export_request = false;
+                app.export_mode = true;     /* 下一帧无标题栏/底栏 */
+                export_pending = true;
+            } else if (app.export_mode && export_pending) {
+                export_pending = false;
+                app.export_mode = false;
+                bool ok = copy_window_image(win, ui);
+                app.copy_ok_at = cui_time(ui);
+                app.copy_failed = !ok;
+            }
+        }
+        if (copy_png && app.copy_ok_at > 0) {
+            bool ok = !app.copy_failed;
+            cui_app_destroy(win);
+            return ok ? 0 : 1;
         }
         if (shot && ++drawn >= frames) break;
 #ifdef _WIN32

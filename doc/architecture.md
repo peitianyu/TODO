@@ -256,6 +256,7 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 | 编辑器内部焦点 id：`make_id("body") ^ 0xED1B0D1u` | `ui.c` 开窗时把焦点塞进正文 |
 | 字体回退（中文字体 + 符号字体） | `main.c::load_fonts` |
 | 无头渲染 + 截图 | `--shot` 流程与 `scripts/` |
+| 窗口截图 + 系统剪贴板（复制为图片） | `main.c::copy_window_image`，`image.c::tp_clipboard_set_rgba`（CF_DIB） |
 
 最后一条「焦点 id 异或常量」是直接读 CUI 内部实现的结果 —— 属于**已知的隐式契约**，
 CUI 改动焦点生成方式时这里会静默失效（表现为开窗不聚焦）。

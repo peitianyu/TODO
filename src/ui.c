@@ -619,9 +619,10 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     const cui_color *pal = tp_palette();
     int color = a->count ? a->items[0].color : TP_YELLOW;
     bool sticker = a->count > 0 && a->items[0].sticker;
+    bool export_mode = a->export_mode;   /* 导出一帧：不画标题栏与底栏 */
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = pal[color]) {
-        if (sticker) {
+        if (!export_mode && sticker) {
             /* 贴纸形态：没有标题栏，只留一条窄带；左侧状态，右侧退出/关闭 */
             cui_row(ui, .width = CUI_FILL, .pad_x = 10, .pad_y = 4, .gap = 4,
                     .align = CUI_ALIGN_CENTER) {
@@ -639,7 +640,7 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                                     .variant = CUI_BUTTON_GHOST, .tooltip = "关闭"))
                     tp_close_window();
             }
-        } else {
+        } else if (!export_mode) {
             cui_title_bar(ui, "note-title", .no_border = true, .no_window_buttons = true) {
                 if (cui_icon_button(ui, CUI_ICON_PLUS, .size = CUI_SIZE_SM, .tooltip = "新建便签"))
                     new_note_window(a);
@@ -662,6 +663,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                         tp_set_sticker(a, 0, true);
                         tp_apply_sticker(true);
                     }
+                    if (cui_menu_item(ui, "复制为图片", .icon = CUI_ICON_IMAGE))
+                        a->export_request = true;
                     if (cui_menu_item(ui, "便签列表", .icon = CUI_ICON_MENU)) tp_focus_list_window();
                     if (cui_menu_item(ui, "删除笔记", .icon = CUI_ICON_TRASH_2, .danger = true)) {
                         a->dirty = false;
@@ -696,7 +699,7 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
             cui_code_editor_result r = cui_code_editor(ui, "body", a->body, sizeof a->body,
                                                        .lang = "text", .height = -1,
                                                        .no_line_numbers = true, .size = 14,
-                                                       .autofocus = !sticker, .bg = pal[color],
+                                                       .autofocus = !sticker && !export_mode, .bg = pal[color],
                                                        .read_only = sticker,
                                                        .danger_lines = over_lines,
                                                        .danger_line_count = over_n > 64 ? 64 : over_n,
@@ -780,13 +783,19 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
             }
         }
 
-        /* 底部状态条：只保留保存状态（计时 / 预计不在窗口里显示） */
-        {
-            const char *status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
+        /* 底部状态条：保存状态 / 复制结果（导出帧不画） */
+        if (!export_mode) {
+            const char *status;
+            cui_color color = CUI_COLOR_TEXT_MUTED;
+            if (a->copy_ok_at > 0 && now - a->copy_ok_at < 2.0) {
+                status = a->copy_failed ? "复制失败" : "已复制为图片";
+                color = a->copy_failed ? CUI_COLOR_DANGER : CUI_COLOR_SUCCESS;
+            } else {
+                status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
+                if (a->save_failed) color = CUI_COLOR_DANGER;
+            }
             cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_y = 5, .align = CUI_ALIGN_CENTER) {
-                cui_text(ui, status, .size = 11,
-                         .color = a->save_failed ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_MUTED,
-                         .nowrap = true, .width = CUI_FILL);
+                cui_text(ui, status, .size = 11, .color = color, .nowrap = true, .width = CUI_FILL);
             }
         }
     }
