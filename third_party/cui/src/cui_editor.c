@@ -156,6 +156,17 @@ static int cui__ed_line_of(const cui__ed *E, int pos) {
     return lo;
 }
 
+/* 当作标题画的那一行：第一行有内容的行。绘制、点击定位和光标都得用同一个判定，
+ * 否则标题行按 1.7 倍字号画、却按原字号量，点击和选区就会歪（中文尤其明显）。 */
+static int cui__ed_title_line(const cui__ed *E) {
+    for (int i = 0; i < E->nl; i++) {
+        int a = E->ls[i], b = cui__ed_end(E, i);
+        while (a < b && (E->buf[a] == ' ' || E->buf[a] == '\t' || E->buf[a] == '\r')) a++;
+        if (a < b) return i;
+    }
+    return -1;
+}
+
 /* Width of one code point in monospace cells: East Asian wide glyphs take two
  * cells, everything else one. Tabs are handled by the callers. */
 static bool cui__cp_wide(unsigned cp) {
@@ -939,7 +950,11 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
         cui__ed_m = p->rich ? &cctx : NULL;
         float cx = x0 + cui__ed_w(ui, p->size, p->tab, p->cw, p->text, lsc, cp);
         cui__ed_m = csaved;
-        cui_draw_rect(ui, (cui_rect){ roundf(cx * ui->scale) / ui->scale - 0.75f, y + ty, 1.5f, fh }, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
+        /* 标题行的字放大到 1.7 倍并上移 6 像素（见 cui__ed_rich_line）：光标条要跟着放大上移，
+         * 否则插在中文标题里的光标会明显比字矮一截、低一截 */
+        float ch = fh, cy = y + ty;
+        if (p->caret_line == p->title_line) { ch = p->size * 1.7f; cy -= 6.0f; }
+        cui_draw_rect(ui, (cui_rect){ roundf(cx * ui->scale) / ui->scale - 0.75f, cy, 1.5f, ch }, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
     }
     cui_pop_clip(ui);
     /* scrollbars */
@@ -1090,7 +1105,9 @@ static int cui__ed_hit_line(cui__edf *f, int line, float x) {
     if (line < 0) { ls = 0; le = 0; }
     else if (line >= E->nl) { ls = E->len; le = E->len; }
     else { ls = E->ls[line]; le = cui__ed_end(E, line); }
-    cui__ed_mctx mc = { E->buf, ls, le, f->size, E->tab, f->cw, true, false };
+    /* 这一行按什么字号排版，点击就得按什么字号量：标题行要带上 title */
+    cui__ed_mctx mc = { E->buf, ls, le, f->size, E->tab, f->cw, true,
+                        line >= 0 && line == cui__ed_title_line(E) };
     const cui__ed_mctx *saved = cui__ed_m;
     cui__ed_m = f->o->rich ? &mc : NULL;
     int pos = cui__ed_at_x(E->ui, f->size, E->tab, f->cw, E->buf, ls, le, x);
@@ -1546,12 +1563,7 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
     p->first = first; p->count = last - first; p->nl = E->nl;
     p->first_vis = ed_visual_line(E, first, NULL);
     p->caret_vis = ed_visual_line(E, CUI_CLAMP(f->caret_line, 0, E->nl - 1), NULL);
-    p->title_line = -1;
-    for (int i = 0; i < E->nl; i++) {
-        int a = E->ls[i], b = cui__ed_end(E, i);
-        while (a < b && (E->buf[a] == ' ' || E->buf[a] == '\t' || E->buf[a] == '\r')) a++;
-        if (a < b) { p->title_line = i; break; }
-    }
+    p->title_line = cui__ed_title_line(E);
     int a = E->ls[first], b = last > first ? cui__ed_end(E, last - 1) : a;
     p->base = a;
     p->text = cui__frame_strdup(ui, E->buf + a, b - a);   /* the caller may change the buffer before painting */
