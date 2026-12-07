@@ -28,6 +28,11 @@ typedef struct {
     bool pend_sel, pend_goto, pend_find, init;
     int pend_a, pend_c, pend_line, pend_col;
     float focus_t;
+    /* 最长一行的实际排版宽度缓存（富文本按比例字体量，比按字节×列宽准） */
+    float max_line_w;
+    int   max_line_len;
+    float max_line_size;
+    bool  max_line_ok;
     /* 内联图片行：![alt](path) 的纹理会话 */
     struct { char rel[192]; cui_texture tex; int w, h; bool fail; } img[16];
     int nimg;
@@ -1053,6 +1058,39 @@ typedef struct {
     int caret_line, caret_col;
 } cui__edf;
 
+/* 最长一行在实际排版下的宽度：富文本按比例字体量（与绘制、点击定位同一套测量），
+ * 代码编辑器仍按等宽列数。按缓冲长度/字号缓存，文本没变就不重复量。 */
+static float cui__ed_longest_w(cui__edf *f) {
+    cui__ed *E = f->E;
+    cui__ed_state *st = E->st;
+    if (st->max_line_ok && !E->changed && st->max_line_len == E->len &&
+        st->max_line_size == f->size)
+        return st->max_line_w;
+
+    float best;
+    if (!f->o->rich) {
+        best = (float)CUI_MAX(E->maxlen, 1) * f->cw;
+    } else {
+        cui_ctx *ui = E->ui;
+        int title = cui__ed_title_line(E);
+        best = 0;
+        for (int i = 0; i < E->nl; i++) {
+            int ls = E->ls[i], le = cui__ed_end(E, i);
+            cui__ed_mctx mctx = { E->buf, ls, le, f->size, E->tab, f->cw, false, i == title };
+            const cui__ed_mctx *saved = cui__ed_m;
+            cui__ed_m = &mctx;
+            float w = cui__ed_w(ui, f->size, E->tab, f->cw, E->buf, ls, le);
+            cui__ed_m = saved;
+            if (w > best) best = w;
+        }
+    }
+    st->max_line_w = best;
+    st->max_line_len = E->len;
+    st->max_line_size = f->size;
+    st->max_line_ok = true;
+    return best;
+}
+
 /* requests made from code since the last frame: select, go to, find */
 static void cui__edf_requests(cui__edf *f) {
     cui__ed *E = f->E;
@@ -1241,7 +1279,7 @@ static void cui__edf_pointer(cui__edf *f) {
     f->gx = br.x + f->gutter;
     float x0 = f->gx + CUI__ED_GAP - st->sx, y0 = br.y + CUI__ED_INSET - (float)st->sy;
     f->over_vbar = f->known && f->max_sy > 0 && ui->mx >= br.x + br.w - CUI__ED_BAR;
-    f->max_sx = CUI_MAX(0.0f, (float)CUI_MAX(E->maxlen, 1) * f->cw + CUI__ED_GAP + 24 - f->code_w);
+    f->max_sx = CUI_MAX(0.0f, cui__ed_longest_w(f) + CUI__ED_GAP + 24 - f->code_w);
     f->over_hbar = f->known && f->max_sx > 0 && ui->my >= br.y + br.h - CUI__ED_BAR && ui->mx >= f->gx && !f->over_vbar;
     if (f->lr.hovered) cui__set_cursor(ui, (f->over_vbar || f->over_hbar || ui->mx < f->gx) ? CUI_CURSOR_ARROW : CUI_CURSOR_TEXT);
     if (f->known) {
@@ -1520,17 +1558,31 @@ static void cui__edf_follow_caret(cui__edf *f) {
     cui__ed *E = f->E;
     cui__ed_state *st = E->st;
     cui_edit_state *e = &st->ed;
+    cui_ctx *ui = E->ui;
     float cw = f->cw, lh = f->lh, code_w = f->code_w;
     double view_h = f->view_h;
     if (E->changed) {
         f->content_h = (double)ed_visual_line(E, E->nl, NULL) * lh;
         f->max_sy = CUI_MAX(0.0, f->content_h - view_h);
-        f->max_sx = CUI_MAX(0.0f, (float)CUI_MAX(E->maxlen, 1) * cw + CUI__ED_GAP + 24 - code_w);
+        f->max_sx = CUI_MAX(0.0f, cui__ed_longest_w(f) + CUI__ED_GAP + 24 - code_w);
     }
     f->caret_line = cui__ed_line_of(E, e->cursor);
     f->caret_col = cui__ed_col(E->buf, E->ls[f->caret_line], e->cursor, E->tab);
-    /* a line wider than the longest in bytes (tabs) still scrolls into reach */
-    f->max_sx = CUI_MAX(f->max_sx, (float)f->caret_col * cw + CUI__ED_GAP + 24 - code_w);
+    /* 光标在行内的实际横坐标：富文本按比例字体量，不能拿等宽列数当像素 */
+    float cx;
+    if (f->o->rich) {
+        int ls = E->ls[f->caret_line], le = cui__ed_end(E, f->caret_line);
+        cui__ed_mctx mctx = { E->buf, ls, le, f->size, E->tab, cw, true,
+                              f->caret_line == cui__ed_title_line(E) };
+        const cui__ed_mctx *saved = cui__ed_m;
+        cui__ed_m = &mctx;
+        cx = cui__ed_w(ui, f->size, E->tab, cw, E->buf, ls, CUI_CLAMP(e->cursor, ls, le));
+        cui__ed_m = saved;
+    } else {
+        cx = (float)f->caret_col * cw;
+    }
+    /* 比最长行还宽的字符（tab）也要能滚动到 */
+    f->max_sx = CUI_MAX(f->max_sx, cx + CUI__ED_GAP + 24 - code_w);
     if (E->reveal) {
         double cy = (double)ed_visual_line(E, f->caret_line, NULL) * lh;
         bool out = cy < st->sy || cy + lh > st->sy + view_h;
@@ -1540,7 +1592,7 @@ static void cui__edf_follow_caret(cui__edf *f) {
         }
         else if (cy < st->sy) st->sy = cy;
         else if (cy + lh > st->sy + view_h) st->sy = cy + lh - view_h;
-        float cx = (float)f->caret_col * cw, margin = CUI_MIN(cw * 4, code_w * 0.25f);
+        float margin = CUI_MIN(cw * 4, code_w * 0.25f);
         if (cx < st->sx + margin) st->sx = cx - margin;
         if (cx > st->sx + code_w - margin) st->sx = cx - code_w + margin;
         if (E->center && (cx < st->sx || cx > st->sx + code_w)) st->sx = cx - code_w * 0.5f;
