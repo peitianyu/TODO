@@ -165,7 +165,7 @@ static const tp_key_hint HINTS_TASK[] = {
     { "Ctrl Enter",  "切换 / 新建任务框" },
     { "Alt D",       "完成 \xE2\x87\x84 未完成（用时记 @took）" },
     { "Alt C",       "取消 \xE2\x87\x84 恢复" },
-    { "Alt S",       "开始 / 停止计时" },
+    { "Alt S",       "开始 / 停止计时（完成/取消可重开）" },
     { "Alt E",       "预计耗时 15m→2h→删除" },
     { "Alt Shift A", "归档已完成" },
 };

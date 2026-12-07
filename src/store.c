@@ -1763,19 +1763,34 @@ bool tp_toggle_cancelled_line(char *buf, int line_no) {
 
     p = buf_line(buf, line_no, &len);
     drop_field(buf, p, &len, "@done(");
-    settle_started(buf, line_no, NULL, 0);   /* 取消也算一次用时记录 */
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@started(");  /* 取消只停表… */
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@took(");      /* …不留用时（用时只属于完成） */
     p = buf_line(buf, line_no, &len);
     return put_field(buf, p, &len, "@cancelled(");
 }
 
-/* Alt+S：开始 / 停止计时。只对未完成任务有意义：普通行先变成 ☐ 任务，
- * 已完成/已取消的行不改（返回 false，不触发保存）。 */
+/* Alt+S：开始 / 停止计时。已完成 / 已取消的行先重新打开（☐）并清掉旧标记与用时，
+ * 然后开始计时——取消后想接着做就走这个键。 */
 bool tp_toggle_started_line(char *buf, int line_no) {
     size_t len = 0;
     char *p = buf_line(buf, line_no, &len);
     if (!p) return false;
     int state = line_task_state(p, len);
-    if (state == LINE_DONE || state == LINE_CANCEL) return false;
+    if (state == LINE_DONE || state == LINE_CANCEL) {
+        if (!line_set_state(buf, line_no, LINE_OPEN)) return false;
+        p = buf_line(buf, line_no, &len);
+        drop_field(buf, p, &len, "@done(");
+        p = buf_line(buf, line_no, &len);
+        drop_field(buf, p, &len, "@cancelled(");
+        p = buf_line(buf, line_no, &len);
+        drop_field(buf, p, &len, "@took(");
+        p = buf_line(buf, line_no, &len);
+        drop_field(buf, p, &len, "@started(");
+        p = buf_line(buf, line_no, &len);
+        return put_field(buf, p, &len, "@started(");
+    }
 
     if (!line_set_state(buf, line_no, LINE_OPEN)) return false;
 

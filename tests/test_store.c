@@ -444,12 +444,18 @@ int main(void) {
             CHECK(tp_toggle_done_line(x, 1));
             CHECK(count_sub(x, "@took(") == 0);
 
-            /* 取消也记录用时 */
+            /* 取消只停表，不留用时（@took 只属于完成） */
             snprintf(x, sizeof x, "☐ 半途取消 @started(%s)", stamp);
             CHECK(tp_toggle_cancelled_line(x, 1));
             CHECK(strstr(x, "✘ 半途取消") != NULL);
-            CHECK(count_sub(x, "@took(") == 1);
+            CHECK(count_sub(x, "@took(") == 0);
             CHECK(count_sub(x, "@started(") == 0);
+
+            /* 用户场景：取消之后按 Alt+S 能重新打开并重新开始计时 */
+            CHECK(tp_toggle_started_line(x, 1));
+            CHECK(strstr(x, "☐ 半途取消") != NULL);
+            CHECK(count_sub(x, "@started(") == 1);
+            CHECK(count_sub(x, "@cancelled(") == 0);
 
             /* 用时格式：秒 / 分 / 小时 / 小时+分 / 天+小时 */
             char dur[32];
@@ -460,13 +466,18 @@ int main(void) {
             tp_format_duration(2 * 86400 + 3 * 3600, dur, sizeof dur);     CHECK(strcmp(dur, "2d3h") == 0);
         }
 
-        /* 已完成 / 已取消的行按 Alt+S 不改任何东西（不计时） */
-        snprintf(x, sizeof x, "☑ 已完成 @done(2026-01-01T10:00:00)");
-        CHECK(!tp_toggle_started_line(x, 1));
-        CHECK(strcmp(x, "☑ 已完成 @done(2026-01-01T10:00:00)") == 0);
+        /* 已完成 / 已取消的行按 Alt+S：重新打开并开始计时（清掉旧标记与用时） */
+        snprintf(x, sizeof x, "☑ 已完成 @took(40m) @done(2026-01-01T10:00:00)");
+        CHECK(tp_toggle_started_line(x, 1));
+        CHECK(strstr(x, "☐ 已完成") != NULL);
+        CHECK(count_sub(x, "@started(") == 1);
+        CHECK(count_sub(x, "@done(") == 0);
+        CHECK(count_sub(x, "@took(") == 0);
         snprintf(x, sizeof x, "✘ 已取消 @cancelled(2026-01-01T10:00:00)");
-        CHECK(!tp_toggle_started_line(x, 1));
-        CHECK(strstr(x, "@started(") == NULL);
+        CHECK(tp_toggle_started_line(x, 1));
+        CHECK(strstr(x, "☐ 已取消") != NULL);
+        CHECK(count_sub(x, "@started(") == 1);
+        CHECK(count_sub(x, "@cancelled(") == 0);
 
         /* 完成 ⇄ 取消：标记与时间戳互斥，计时保持停止 */
         snprintf(x, sizeof x, "☐ 任务 @started(2026-01-01T09:00:00) @est(15m)");
@@ -475,7 +486,7 @@ int main(void) {
         CHECK(count_sub(x, "@cancelled(") == 1);
         CHECK(count_sub(x, "@done(") == 0);
         CHECK(count_sub(x, "@started(") == 0);
-        CHECK(count_sub(x, "@took(") == 1);
+        CHECK(count_sub(x, "@took(") == 0);          /* 取消不记用时 */
 
         CHECK(tp_toggle_done_line(x, 1));           /* 取消 → 完成 */
         CHECK(strstr(x, "☑ 任务") != NULL);
