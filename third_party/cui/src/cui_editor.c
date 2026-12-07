@@ -604,7 +604,7 @@ typedef struct {
     bool in_block, json, empty, focused, show_line, ro;
     cui__lang lang;
     int tab, cursor, anchor, caret_line, caret_col;
-    int br_line[2], br_col[2];
+    int br_line[2], br_pos[2];  /* 配对括号所在行与它在缓冲区里的字节位置 */
     const char *query; int qn;
     const cui_text_mark *marks; int nmarks;   /* the app's marks that reach the lines in view */
     cui_color mark_colors[7];
@@ -886,11 +886,18 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
                 cui_draw_rect_border(ui, (cui_rect){ x0 + xa - 1, y + 1, xb - xa + 2, p->lh - 2 }, CUI_CORNERS(3), p->match, p->match_edge, 1);
             }
         }
-        /* the bracket pair */
-        for (int m = 0; m < 2; m++)
-            if (p->br_line[m] == line)
-                cui_draw_rect_border(ui, (cui_rect){ x0 + (float)p->br_col[m] * p->cw - 0.5f, y + 2, p->cw + 1, p->lh - 4 }, CUI_CORNERS(3),
-                                     p->brk, p->brk_edge, 1);
+        /* the bracket pair: 按这一行真实的排版量出框，比例字体（便签）下不能用等宽列数 */
+        for (int m = 0; m < 2; m++) {
+            if (p->br_line[m] != line) continue;
+            int b0 = ls + (p->br_pos[m] - als);
+            if (b0 < ls || b0 >= le) continue;
+            int b1 = cui__utf8_next(s, le, b0);
+            float xa = x0 + cui__ed_w(ui, p->size, p->tab, p->cw, s, ls, b0);
+            float xb = x0 + cui__ed_w(ui, p->size, p->tab, p->cw, s, ls, b1);
+            if (xb - xa < p->cw) xb = xa + p->cw;   /* 细字符也留出看得见的框 */
+            cui_draw_rect_border(ui, (cui_rect){ xa - 0.5f, y + 2, xb - xa + 1, p->lh - 4 }, CUI_CORNERS(3),
+                                 p->brk, p->brk_edge, 1);
+        }
         /* text: tokenized up to the last column in view */
         if (p->rich) {
             bool danger = false;
@@ -1598,7 +1605,7 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
             int pos[2] = { ba, bb };
             for (int m = 0; m < 2; m++) {
                 p->br_line[m] = cui__ed_line_of(E, pos[m]);
-                p->br_col[m] = cui__ed_col(E->buf, E->ls[p->br_line[m]], pos[m], E->tab);
+                p->br_pos[m] = pos[m];
             }
         }
     }
