@@ -59,14 +59,17 @@ static size_t line_len(const char *p) {
     return n;
 }
 
-/* 返回正文起点；front_len 是 front matter 的字节数（0 表示没有）。 */
+/* 返回正文起点；front_len 是 front matter 的字节数（0 表示没有）。
+ * cat / cat_cap 非空时读出 `category:`（也认 `cat:`），空字符串 = 未分类。 */
 static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned, bool *ontop,
-                          bool *sticker, int *opacity, size_t *front_len) {
+                          bool *sticker, int *opacity, char *cat, size_t cat_cap,
+                          size_t *front_len) {
     *color = TP_YELLOW;
     if (pinned) *pinned = false;
     if (ontop) *ontop = false;
     if (sticker) *sticker = false;
     if (opacity) *opacity = 0;
+    if (cat && cat_cap) cat[0] = 0;
     *front_len = 0;
 
     size_t bom = 0;
@@ -127,6 +130,23 @@ static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned,
             int pct = 0;
             for (size_t i = 0; i < vl && v[i] >= '0' && v[i] <= '9'; i++) pct = pct * 10 + (v[i] - '0');
             if (pct >= 20 && pct <= 100) *opacity = pct;   /* 太淡就没法点了，下限 20 */
+        }
+        if (cat && cat_cap) {
+            const char *v = NULL;
+            size_t vl = 0;
+            if (n > 9 && strncmp(p, "category:", 9) == 0) { v = p + 9; vl = n - 9; }
+            else if (n > 4 && strncmp(p, "cat:", 4) == 0) { v = p + 4; vl = n - 4; }
+            if (v) {
+                while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
+                while (vl && (v[vl - 1] == ' ' || v[vl - 1] == '\t' || v[vl - 1] == '\r')) vl--;
+                if (vl >= 2 && (v[0] == '"' || v[0] == '\'') && v[vl - 1] == v[0]) { v++; vl -= 2; }
+                if (vl >= cat_cap) {
+                    vl = cat_cap - 1;
+                    while (vl && ((unsigned char)v[vl] & 0xC0) == 0x80) vl--;
+                }
+                memcpy(cat, v, vl);
+                cat[vl] = 0;
+            }
         }
         p = line_next(p);
     }
@@ -473,7 +493,7 @@ static bool write_note_file(const char *path, const char *front, const char *bod
     return true;
 }
 
-static void read_meta(const char *path, tp_note *n) {
+static void read_meta(const char *path, tp_note *n, bool front_cat) {
     size_t len = 0;
     char *buf = read_file(path, &len);
     if (!buf) return;
@@ -481,12 +501,15 @@ static void read_meta(const char *path, tp_note *n) {
     int color = TP_YELLOW;
     bool pinned = false, ontop = false, sticker = false;
     int opacity = 0;
-    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity, &fl);
+    char cat[TP_CAT_LEN];
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity,
+                                  front_cat ? cat : NULL, front_cat ? sizeof cat : 0, &fl);
     n->color = color;
     n->pinned = pinned;
     n->ontop = ontop;
     n->sticker = sticker;
     n->opacity = opacity;
+    if (front_cat) snprintf(n->cat, sizeof n->cat, "%s", cat);
     analyse_body(buf + body_off, len - body_off, n);
     free(buf);
 }
@@ -552,11 +575,12 @@ static void add_note_file_at(tp_app *a, const char *dir, const char *cat, const 
     long long mt = 0;
     if (!file_mtime(n->path, &mt)) return;
     n->mtime = mt;
-    read_meta(n->path, n);
+    read_meta(n->path, n, cat == NULL);
     a->count++;
 }
 
-/* 一个目录里的 .md（不看子目录）；cat 写进每条的归档分类 */
+/* 一个目录里的 .md（不看子目录）；cat == NULL 表示便签目录（分类取 front matter），
+ * 否则把该目录名当作分类写进每条便签（归档 / 回收站）。 */
 static void scan_flat(tp_app *a, const char *dir, const char *cat) {
 #ifdef _WIN32
     char pat[TP_PATH_CAP];
@@ -696,6 +720,30 @@ static void collect_tags(tp_app *a) {
     if (a->due_filter == 2 && !a->overdue_count) a->due_filter = 0;
 }
 
+/* 便签视图的分类：front matter 里 category: 的合集（去重排序），给顶部 chips */
+static int cmp_cat_str(const void *pa, const void *pb) {
+    return strcmp((const char *)pa, (const char *)pb);
+}
+
+static void collect_note_cats(tp_app *a) {
+    a->note_cat_count = 0;
+    a->note_none_count = 0;
+    for (int i = 0; i < a->count; i++) {
+        const char *c = a->items[i].cat;
+        if (!c[0]) { a->note_none_count++; continue; }
+        bool found = false;
+        for (int k = 0; k < a->note_cat_count; k++)
+            if (strcmp(a->note_cats[k], c) == 0) { found = true; break; }
+        if (!found && a->note_cat_count < TP_CAT_MAX)
+            snprintf(a->note_cats[a->note_cat_count++], TP_CAT_LEN, "%s", c);
+    }
+    qsort(a->note_cats, (size_t)a->note_cat_count, TP_CAT_LEN, cmp_cat_str);
+
+    /* 分类消失时回到全部；“未分类”是固定分区，选中后不自动清掉
+     * （归档视图的 cat_filter 不在这里管） */
+    if (a->cat_filter >= a->note_cat_count) a->cat_filter = TP_CAT_ALL;
+}
+
 void tp_store_reload(tp_app *a) {
     /* 目录被手工删掉 / 同步工具拿走时自己重建，不用重启 */
     tp_ensure_dir(a->notes);
@@ -704,7 +752,7 @@ void tp_store_reload(tp_app *a) {
     a->count = 0;
     scan_subdirs(a);
     if (a->view == TP_VIEW_NOTES) {
-        scan_flat(a, a->notes, "");
+        scan_flat(a, a->notes, NULL);
     } else if (a->view == TP_VIEW_ARCHIVE) {
         if (a->cat_filter == TP_CAT_ALL || a->cat_filter == TP_CAT_NONE)
             scan_flat(a, a->archive, "");        /* 未分类的归档 */
@@ -730,6 +778,12 @@ void tp_store_reload(tp_app *a) {
         a->selected = idx;
     }
     collect_tags(a);
+    if (a->view == TP_VIEW_NOTES) {
+        collect_note_cats(a);
+    } else {
+        a->note_cat_count = 0;          /* 归档 / 回收站不显示便签分类 chips */
+        a->note_none_count = 0;
+    }
 }
 
 /* 逐级创建目录（支持多级路径），返回最终目录是否存在 */
@@ -887,7 +941,7 @@ bool tp_open_single(tp_app *a, const char *path) {
 
     long long mt = 0;
     if (file_mtime(n->path, &mt)) n->mtime = mt;
-    read_meta(n->path, n);
+    read_meta(n->path, n, true);
     if (!tp_load_body(a, 0)) return false;
     a->editor_open = true;
     return true;
@@ -962,7 +1016,8 @@ bool tp_load_body(tp_app *a, int index) {
     int color = n->color;
     bool pinned = n->pinned, ontop = a->ontop, sticker = n->sticker;
     int opacity = 0;
-    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity, &fl);
+    size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity,
+                                  NULL, 0, &fl);
 
     if (fl > 0 && fl < sizeof a->front) {
         memcpy(a->front, buf, fl);
@@ -1002,7 +1057,7 @@ bool tp_save_body(tp_app *a) {
 
     long long mt = 0;
     if (file_mtime(n->path, &mt)) n->mtime = mt;
-    read_meta(n->path, n);
+    read_meta(n->path, n, true);
     a->dirty = false;
     a->save_failed = false;
     return true;
@@ -1100,6 +1155,9 @@ static bool move_note(tp_app *a, int index, const char *to_dir) {
 }
 
 bool tp_archive_note(tp_app *a, int index, const char *cat) {
+    if (index < 0 || index >= a->count) return false;
+    /* 归档目录就是分类：先写进 front matter，取消归档后列表里仍按这个分类显示 */
+    tp_set_category(a, index, cat);
     char dir[TP_PATH_CAP];
     if (cat && cat[0]) {
         char nm[TP_CAT_LEN];
@@ -1251,7 +1309,7 @@ bool tp_set_color(tp_app *a, int index, int color) {
 
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
 
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
@@ -1351,6 +1409,86 @@ static void front_apply_kv(char *front, size_t cap, const char *key, int value) 
     snprintf(front, cap, "%s", out);
 }
 
+/* front matter 里写一行 `key: value`（字符串）；value 为空时删掉这一行。
+ * 用于 category:，其它行原样保留。 */
+static void front_apply_str(char *front, size_t cap, const char *key, const char *value) {
+    size_t kl = strlen(key);
+    char line[TP_CAT_LEN + 32];
+    int ll = 0;
+    if (value && value[0]) ll = snprintf(line, sizeof line, "%s: %s\n", key, value);
+    if (!front[0]) {
+        if (ll > 0) snprintf(front, cap, "---\ncolor: yellow\n%s---\n", line);
+        return;
+    }
+    char out[TP_FRONT_CAP];
+    size_t o = 0;
+    bool had = false;
+    const char *p = front;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p + 1) : strlen(p);
+        size_t ln = len;
+        while (ln && (p[ln - 1] == '\n' || p[ln - 1] == '\r')) ln--;
+        if (ln > kl && strncmp(p, key, kl) == 0 && p[kl] == ':') {
+            had = true;
+            if (ll > 0 && o + (size_t)ll < sizeof out) {
+                memcpy(out + o, line, (size_t)ll);
+                o += (size_t)ll;
+            }
+        } else if (o + len < sizeof out) {
+            memcpy(out + o, p, len);
+            o += len;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    out[o] = 0;
+    if (!had && ll > 0) {   /* 新加一行，放在开头的 --- 之后 */
+        const char *nl = strchr(out, '\n');
+        if (nl) {
+            snprintf(front, cap, "%.*s%s%s", (int)(nl - out + 1), out, line, nl + 1);
+            return;
+        }
+    }
+    snprintf(front, cap, "%s", out);
+}
+
+/* 分类：写在 front matter 的 category: 一行；空字符串 = 未分类（删掉那一行） */
+bool tp_set_category(tp_app *a, int index, const char *cat) {
+    if (index < 0 || index >= a->count) return false;
+    tp_note *n = &a->items[index];
+
+    const char *src = cat ? cat : "";
+    while (*src == ' ' || *src == '\t') src++;
+    char v[TP_CAT_LEN];
+    copy_trim(v, sizeof v, src, strcspn(src, "\r\n"));
+    if (strcmp(v, n->cat) == 0) return true;
+    snprintf(n->cat, sizeof n->cat, "%s", v);
+
+    if (a->editor_open && index == a->editor_index) {
+        front_apply_str(a->front, sizeof a->front, "category", n->cat);
+        return tp_save_body(a);      /* 立即落盘，重开后仍生效 */
+    }
+
+    size_t len = 0;
+    char *buf = read_file(n->path, &len);
+    if (!buf) return false;
+    size_t fl = 0;
+    int old = 0;
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
+    char front[TP_FRONT_CAP];
+    if (fl > 0 && fl < sizeof front) {
+        memcpy(front, buf, fl);
+        front[fl] = 0;
+    } else {
+        front[0] = 0;
+    }
+    front_apply_str(front, sizeof front, "category", n->cat);
+    bool ok = write_note_file(n->path, front, buf + off);
+    free(buf);
+    return ok;
+}
+
 /* 窗口透明度：1..99 写进 front matter，>=100 就把那行删掉（等于默认不透明） */
 bool tp_set_opacity(tp_app *a, int index, int pct) {
     if (index < 0 || index >= a->count) return false;
@@ -1369,7 +1507,7 @@ bool tp_set_opacity(tp_app *a, int index, int pct) {
     if (!buf) return false;
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
         memcpy(front, buf, fl);
@@ -1401,7 +1539,7 @@ static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
     if (!buf) return false;
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
         memcpy(front, buf, fl);

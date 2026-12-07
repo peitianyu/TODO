@@ -19,7 +19,8 @@
 #define TP_NOTE_TAGS 8     /* 每条便签最多记几个标签 */
 #define TP_TAGS_MAX  24    /* 列表顶部最多显示几个标签 */
 
-/* 归档筛选：-1 全部，-2 未分类，0..cat_count-1 对应 cats[i] */
+/* 分类筛选：-1 全部，-2 未分类，0..cat_count-1 对应 cats[i]（归档）/
+ * note_cats[i]（便签视图） */
 #define TP_CAT_ALL    (-1)
 #define TP_CAT_NONE   (-2)
 /* 列表当前显示的目录：便签 / 归档 / 回收站 */
@@ -33,7 +34,8 @@ typedef struct {
     char name[96];
     char title[TP_TITLE_CAP];
     char preview[TP_PREV_CAP];
-    char cat[TP_CAT_LEN];             /* 归档分类（空 = 未分类） */
+    char cat[TP_CAT_LEN];             /* 分类：便签视图取 front matter 的 category:，
+                                       * 归档视图取目录名（空 = 未分类） */
     char tags[TP_NOTE_TAGS][TP_TAG_LEN]; /* 正文里的 #标签（去重） */
     int  tag_count;
     int  open_tasks;
@@ -58,6 +60,10 @@ typedef struct {
     char cats[TP_CAT_MAX][TP_CAT_LEN]; /* 归档分类（UTF-8，给界面用） */
     char cat_dir[TP_CAT_MAX][TP_CAT_LEN]; /* 同名目录的真实名字（Windows 是 ANSI） */
     int  cat_count;    int  cat_filter;                  /* TP_CAT_ALL / TP_CAT_NONE / 分类下标 */
+    /* 便签视图的分类：front matter 里 category: 的合集（去重排序），给顶部 chips */
+    char note_cats[TP_CAT_MAX][TP_CAT_LEN];
+    int  note_cat_count;
+    int  note_none_count;             /* 没写分类的便签条数（决定要不要出「未分类」chip） */
     int  ctx_index;                   /* 右键菜单作用的便签下标（-1 无） */
     int  act_kind;                    /* 菜单选的动作，循环结束后再执行 */
     int  act_index;                   /* 动作作用的便签下标 */
@@ -66,6 +72,9 @@ typedef struct {
     char arc_target_name[96];         /* 正在归档的便签名（空 = 无） */
     bool arc_new_open;                /* “新建分类”对话框 */
     char arc_new[TP_CAT_LEN];
+    bool cat_dlg_open;                /* “设置分类”对话框（列表主视图） */
+    int  cat_dlg_index;
+    char cat_dlg_name[TP_CAT_LEN];
 
     tp_note items[TP_MAX_NOTES];
     int count;
@@ -144,6 +153,8 @@ int  tp_count_archived(tp_app *a);
 int  tp_count_category(tp_app *a, const char *cat);
 void tp_scan_categories(tp_app *a);
 bool tp_set_color(tp_app *a, int index, int color);
+/* 分类：写在 front matter 的 category: 一行；空字符串 = 未分类（删掉那一行） */
+bool tp_set_category(tp_app *a, int index, const char *cat);
 /* 列表置顶（排序）与便签窗口钉住（窗口置顶）是两个独立开关 */
 bool tp_set_pinned(tp_app *a, int index, bool pinned);
 bool tp_set_ontop(tp_app *a, int index, bool ontop);

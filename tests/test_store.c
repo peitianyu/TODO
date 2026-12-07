@@ -258,6 +258,36 @@ int main(void) {
     assert(a.count == 2);
     assert(tp_count_archived(&a) == 0);
 
+    /* 分类：归档目录名写回 front matter；列表视图汇总成 chips，可随时改 / 清空 */
+    assert(a.note_cat_count == 1 && strcmp(a.note_cats[0], "工作") == 0);
+    assert(a.note_none_count == 1);
+    int cidx = -1, uidx = -1;
+    for (int i = 0; i < a.count; i++) {
+        if (a.items[i].cat[0]) cidx = i;
+        else uidx = i;
+    }
+    assert(cidx >= 0 && uidx >= 0);
+    char cname[96];
+    snprintf(cname, sizeof cname, "%s", a.items[uidx].name);
+    assert(tp_set_category(&a, uidx, "个人"));
+    tp_store_reload(&a);
+    assert(a.note_cat_count == 2);
+    assert(strcmp(a.note_cats[0], "个人") == 0);
+    assert(strcmp(a.note_cats[1], "工作") == 0);
+    assert(a.note_none_count == 0);
+    int c2 = tp_find_note(&a, cname);
+    assert(c2 >= 0);
+    const char *cat_md = read_all_text(a.items[c2].path);
+    assert(cat_md && strstr(cat_md, "category: 个人"));
+    assert(tp_set_category(&a, c2, ""));
+    tp_store_reload(&a);
+    assert(a.note_cat_count == 1);
+    assert(a.note_none_count == 1);
+    c2 = tp_find_note(&a, cname);
+    assert(c2 >= 0 && a.items[c2].cat[0] == 0);
+    const char *cat_md2 = read_all_text(a.items[c2].path);
+    assert(cat_md2 && !strstr(cat_md2, "category:"));
+
     assert(tp_delete_note(&a, 0));
     assert(tp_delete_note(&a, 0));
     assert(a.count == 0);

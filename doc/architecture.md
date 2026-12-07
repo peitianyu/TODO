@@ -83,7 +83,7 @@ graph LR
 | 组 | 字段 | 谁写 |
 |---|---|---|
 | 路径 | `root / notes / trash / archive` | `tp_store_init`、`tp_open_single` |
-| 数据（扫描结果） | `items[TP_MAX_NOTES]`、`count`、`cats[]`、`cat_count` | `tp_store_reload` 之后的 `store` |
+| 数据（扫描结果） | `items[TP_MAX_NOTES]`、`count`、`cats[]`、`cat_count`、`note_cats[]`、`note_cat_count` | `tp_store_reload` 之后的 `store` |
 | 列表视图态 | `query`、`tag_filter`、`due_filter`、`selected`、`view`、`cat_filter`、`ctx_index`、`act_kind/act_index/act_cat`、`arc_*`、`force_hover`、`card_rect[]` | `ui.c` |
 | 编辑器态 | `body`、`front`、`dirty/dirty_at`、`save_failed`、`editor_open/editor_index/editor_name`、`ontop`、`focus_editor` | `ui.c` 改、`store.c` 读写 |
 
@@ -215,7 +215,8 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 
 | 动作 | 实现 | 副作用 |
 |---|---|---|
-| 归档到分类 | `tp_archive_note` → `move_note`（`rename`） | 分类目录不存在就建；reload |
+| 归档到分类 | `tp_archive_note` → 先 `tp_set_category` 写 front matter，再 `move_note`（`rename`） | 分类目录不存在就建；reload |
+| 设置分类（列表） | `tp_set_category` → 改写 front matter `category:` | 文件重写，不 reload（由调用方 reload）；归档目录即分类，两者同步 |
 | 还原 | `tp_unarchive_note` → 移到 `notes/` | reload |
 | 删除 | `tp_delete_note` → `rename` 到 `trash/` | 记下 `undo_src` / `undo_dst`；5 秒内 `tp_undo_delete` 反向 `rename` 回来（原位被占则不覆盖）；reload |
 | 回收站还原 | `tp_restore_note` → `rename` 回 `notes/` | 同名时加 `-时间戳`，不覆盖；reload |

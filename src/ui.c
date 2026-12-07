@@ -70,6 +70,9 @@ static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected
                 if (a->view == TP_VIEW_ARCHIVE) {
                     cui_icon(ui, CUI_ICON_FOLDER, 12, INK_MUTED);
                     cui_text(ui, n->cat[0] ? n->cat : "未分类", .size = 11, .color = INK_MUTED, .nowrap = true);
+                } else if (n->cat[0]) {   /* 便签视图：分类存在 front matter 里 */
+                    cui_icon(ui, CUI_ICON_FOLDER, 11, INK_MUTED);
+                    cui_text(ui, n->cat, .size = 11, .color = INK_MUTED, .nowrap = true);
                 }
                 cui_spacer(ui);
                 if (n->open_tasks || n->done_tasks) {
@@ -332,12 +335,47 @@ static void new_category_dialog(cui_ctx *ui, tp_app *a) {
     }
 }
 
+/* 设置便签分类：留空 = 未分类；已有分类做成 chips，点一下填进输入框 */
+static void category_dialog(cui_ctx *ui, tp_app *a) {
+    int sent = 0;
+    cui_dialog(ui, "设置分类", &a->cat_dlg_open, .width = 320,
+               .description = "分类存在便签的 front matter 里（category:）；留空 = 未分类。") {
+        sent = cui_input(ui, "cat-name", a->cat_dlg_name, sizeof a->cat_dlg_name,
+                         .placeholder = "例如：工作", .autofocus = true);
+        /* 已有分类点一下填入；「未分类」清空输入框 */
+        cui_scroll(ui, .id = "cat-pick", .width = CUI_FILL, .height = CUI_PX(36),
+                   .horizontal = true, .pad = 0, .gap = 0) {
+            cui_row(ui, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                bool none = a->cat_dlg_name[0] == 0;
+                if (cui_chip(ui, "未分类", &none) && none) a->cat_dlg_name[0] = 0;
+                for (int c = 0; c < a->note_cat_count; c++) {
+                    bool on = strcmp(a->cat_dlg_name, a->note_cats[c]) == 0;
+                    if (cui_chip(ui, a->note_cats[c], &on, .icon = CUI_ICON_FOLDER) && on)
+                        snprintf(a->cat_dlg_name, sizeof a->cat_dlg_name, "%s",
+                                 a->note_cats[c]);
+                }
+            }
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消")) a->cat_dlg_open = false;
+            if (cui_button(ui, "保存", .variant = CUI_BUTTON_PRIMARY) ||
+                (sent & CUI_SUBMITTED)) {
+                if (a->cat_dlg_index >= 0 && a->cat_dlg_index < a->count)
+                    tp_set_category(a, a->cat_dlg_index, a->cat_dlg_name);
+                a->cat_dlg_index = -1;
+                a->cat_dlg_open = false;
+                tp_store_reload(a);          /* 新分类立刻出现在 chips 里 */
+            }
+        }
+    }
+}
+
 void tp_ui_list(cui_ctx *ui, tp_app *a) {
     double now = cui_time(ui);
     if (cui_key_pressed(ui, CUI_KEY_F1)) a->help_open = !a->help_open;
 
     static double last_scan;
-    if (!a->editor_open && !a->confirm_delete && now - last_scan > 1.0) {
+    if (!a->editor_open && !a->confirm_delete && !a->cat_dlg_open && now - last_scan > 1.0) {
         last_scan = now;
         tp_store_reload(a);
         a->need_reload = false;
@@ -362,6 +400,14 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         if (a->tag_filter[0] && !tp_note_has_tag(&a->items[i], a->tag_filter)) continue;
         if (a->due_filter == 1 && !a->items[i].due_today) continue;
         if (a->due_filter == 2 && !a->items[i].overdue) continue;
+        if (a->view == TP_VIEW_NOTES && a->cat_filter != TP_CAT_ALL) {
+            if (a->cat_filter == TP_CAT_NONE) {
+                if (a->items[i].cat[0]) continue;
+            } else if (a->cat_filter >= 0) {
+                if (a->cat_filter >= a->note_cat_count ||
+                    strcmp(a->items[i].cat, a->note_cats[a->cat_filter]) != 0) continue;
+            }
+        }
         vis[vn++] = i;
     }
 
@@ -375,14 +421,19 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     int open_index = -1;
     bool nav = false;
 
-    if (!a->confirm_delete && !a->arc_new_open) {
+    if (!a->confirm_delete && !a->arc_new_open && !a->cat_dlg_open) {
         /* Esc 最先处理：搜索框聚焦时也能用；先清搜索，再清标签，再清日期筛选 */
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE) &&
-            (a->query[0] || a->tag_filter[0] || a->due_filter || a->selected >= 0)) {
+            (a->query[0] || a->tag_filter[0] || a->due_filter ||
+             a->cat_filter != TP_CAT_ALL || a->selected >= 0)) {
             bool had_query = a->query[0] != 0;
             if (had_query) a->query[0] = 0;
             else if (a->tag_filter[0]) a->tag_filter[0] = 0;
-            else a->due_filter = 0;
+            else if (a->due_filter) a->due_filter = 0;
+            else if (a->cat_filter != TP_CAT_ALL) {
+                a->cat_filter = TP_CAT_ALL;
+                if (a->view == TP_VIEW_ARCHIVE) a->need_reload = true;
+            }
             a->selected = -1;
             nav = true;
             if (had_query) cui_focus_id(ui, 0);
@@ -431,6 +482,35 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_top = 6, .pad_bottom = 10) {
             cui_search(ui, "search", a->query, sizeof a->query,
                        .placeholder = "搜索便签…", .size = CUI_SIZE_SM);
+        }
+
+        /* 便签视图：按分类筛选（分类写在 front matter 的 category:，归档时目录名也会写回它） */
+        if (a->view == TP_VIEW_NOTES && (a->note_cat_count || a->note_none_count)) {
+            cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_bottom = 10) {
+                cui_scroll(ui, .id = "note-cat-strip", .width = CUI_FILL, .height = CUI_PX(36),
+                           .horizontal = true, .pad = 0, .gap = 0) {
+                cui_row(ui, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                    bool all = a->cat_filter == TP_CAT_ALL;
+                    if (cui_chip(ui, "全部分类", &all) && all) {
+                        a->cat_filter = TP_CAT_ALL;
+                        a->selected = -1;
+                    }
+                    for (int c = 0; c < a->note_cat_count; c++) {
+                        bool on = a->cat_filter == c;
+                        if (cui_chip(ui, a->note_cats[c], &on, .icon = CUI_ICON_FOLDER) && on) {
+                            a->cat_filter = c;
+                            a->selected = -1;
+                        }
+                    }
+                    /* 未分类始终占一格：没分类的便签归到这里 */
+                    bool none = a->cat_filter == TP_CAT_NONE;
+                    if (cui_chip(ui, "未分类", &none) && none) {
+                        a->cat_filter = TP_CAT_NONE;
+                        a->selected = -1;
+                    }
+                }
+                }
+            }
         }
 
         /* 主视图筛选行：逾期 / 今日 / #标签，可与搜索叠加；归档 = 收起来，标签 = 找出来 */
@@ -546,6 +626,29 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                                 a->act_kind = TP_ACT_PIN;
                                 a->act_index = i;
                             }
+                            if (a->view == TP_VIEW_NOTES) {
+                                char cat_lbl[TP_CAT_LEN + 16];
+                                snprintf(cat_lbl, sizeof cat_lbl, "分类：%s",
+                                         a->items[i].cat[0] ? a->items[i].cat : "未分类");
+                                if (cui_menu_item(ui, cat_lbl, .icon = CUI_ICON_FOLDER)) {
+                                    a->cat_dlg_index = i;
+                                    snprintf(a->cat_dlg_name, sizeof a->cat_dlg_name, "%s",
+                                             a->items[i].cat);
+                                    a->cat_dlg_open = true;
+                                }
+                                /* 已有分类：一键归档到该分类，不用再从“归档到”里找 */
+                                if (a->items[i].cat[0]) {
+                                    char arch_lbl[TP_CAT_LEN + 24];
+                                    snprintf(arch_lbl, sizeof arch_lbl, "归档到「%s」",
+                                             a->items[i].cat);
+                                    if (cui_menu_item(ui, arch_lbl, .icon = CUI_ICON_ARCHIVE)) {
+                                        a->act_kind = TP_ACT_ARCHIVE;
+                                        a->act_index = i;
+                                        snprintf(a->act_cat, sizeof a->act_cat, "%s",
+                                                 a->items[i].cat);
+                                    }
+                                }
+                            }
                             cui_menu_separator(ui);
                         }
                         if (a->view == TP_VIEW_ARCHIVE) {
@@ -560,18 +663,30 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                             }
                         } else {
                             cui_menu_label(ui, "归档到");
+                            /* 目标分类 = 便签分类 ∪ 归档目录（去重），归档跟分类用的是同一套名字 */
+                            const char *arc_names[TP_CAT_MAX];
+                            int arc_n = 0;
+                            for (int c = 0; c < a->note_cat_count && arc_n < TP_CAT_MAX; c++)
+                                arc_names[arc_n++] = a->note_cats[c];
+                            for (int c = 0; c < a->cat_count && arc_n < TP_CAT_MAX; c++) {
+                                bool dup = false;
+                                for (int k = 0; k < arc_n; k++)
+                                    if (strcmp(arc_names[k], a->cats[c]) == 0) { dup = true; break; }
+                                if (!dup) arc_names[arc_n++] = a->cats[c];
+                            }
                             /* 分类多时菜单会撑出窗口：给归档项一个限高、可滚动（滚轮）的区域 */
-                            int items = a->cat_count + 2;        /* + 未分类 + 新建分类… */
+                            int items = arc_n + 2;        /* + 未分类 + 新建分类… */
                             float mh = (float)items * 32.0f;
                             if (mh > 232.0f) mh = 232.0f;
                             if (mh < 32.0f) mh = 32.0f;
                             cui_scroll(ui, .id = "arc-menu", .width = CUI_FILL, .height = CUI_PX(mh),
                                        .pad = 0, .gap = 0) {
-                            for (int c = 0; c < a->cat_count; c++) {
-                                if (cui_menu_item(ui, a->cats[c], .icon = CUI_ICON_FOLDER)) {
+                            for (int c = 0; c < arc_n; c++) {
+                                if (cui_menu_item(ui, arc_names[c], .icon = CUI_ICON_FOLDER,
+                                                  .checked = strcmp(a->items[i].cat, arc_names[c]) == 0)) {
                                     a->act_kind = TP_ACT_ARCHIVE;
                                     a->act_index = i;
-                                    snprintf(a->act_cat, sizeof a->act_cat, "%s", a->cats[c]);
+                                    snprintf(a->act_cat, sizeof a->act_cat, "%s", arc_names[c]);
                                 }
                             }
                             if (cui_menu_item(ui, "未分类", .icon = CUI_ICON_ARCHIVE)) {
@@ -612,20 +727,26 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
 
             if (!shown) {
                 const char *title, *desc;
+                const char *icon = a->view == TP_VIEW_TRASH ? CUI_ICON_TRASH_2
+                                   : (a->count ? CUI_ICON_SEARCH : CUI_ICON_NOTEBOOK_PEN);
                 if (a->view == TP_VIEW_TRASH) {
                     title = a->count ? "没有匹配的便签" : "回收站是空的";
                     desc = a->count ? "换个关键词试试。" : "删除的便签会先放在这里，可以还原。";
                 } else if (a->view == TP_VIEW_ARCHIVE) {
                     title = "归档是空的";
                     desc = "右键便签→归档到某个分类，就能在这里找到。";
+                } else if (a->cat_filter != TP_CAT_ALL && !a->query[0] && !a->tag_filter[0] &&
+                           !a->due_filter) {
+                    /* 只点了分类 chip：说清楚是分类里没有便签，而不是搜索没命中 */
+                    icon = CUI_ICON_FOLDER;
+                    title = a->cat_filter == TP_CAT_NONE ? "没有未分类的便签" : "这个分类是空的";
+                    desc = a->cat_filter == TP_CAT_NONE ? "所有便签都已经分了类。"
+                                                        : "右键便签 →「分类：…」就能把它放进来。";
                 } else {
                     title = a->count ? "没有匹配的便签" : "还没有便签";
                     desc = a->count ? "换个关键词试试。" : "点右上角 + 新建一条。";
                 }
-                cui_empty_state(ui, title,
-                                .icon = a->view == TP_VIEW_TRASH ? CUI_ICON_TRASH_2
-                                        : (a->count ? CUI_ICON_SEARCH : CUI_ICON_NOTEBOOK_PEN),
-                                .description = desc);
+                cui_empty_state(ui, title, .icon = icon, .description = desc);
             }
         }
         /* 键盘移动后把选中卡片滚进视野（按上一帧布局只滚最小距离） */
@@ -700,6 +821,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     if (a->confirm_delete) confirm_dialog(ui, a);
     if (a->confirm_empty) empty_trash_dialog(ui, a);
     if (a->arc_new_open) new_category_dialog(ui, a);
+    if (a->cat_dlg_open) category_dialog(ui, a);
     help_dialog(ui, a, false);
 
     if (a->editor_open && a->dirty && now - a->dirty_at > 0.5) tp_save_body(a);

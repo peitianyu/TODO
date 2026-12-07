@@ -9,7 +9,7 @@ Win11 便签的正经替代：卡片墙 + 独立便签窗口 + 桌面贴纸 + �
 
 **[下载 Windows 版](https://github.com/peitianyu/TODO/releases/latest)** · 2 MB 单文件，解压即用
 
-<img src="doc/screenshots/list.png" width="430" alt="便签列表：搜索、逾期/今日/#标签 筛选、卡片上的待办数">
+<img src="doc/screenshots/list.png" width="430" alt="便签列表：搜索、分类/逾期/今日/#标签 筛选、卡片上的待办数">
 
 </div>
 
@@ -44,7 +44,7 @@ Win11 便签的正经替代：卡片墙 + 独立便签窗口 + 桌面贴纸 + �
 
 - 卡片悬停才浮出删除按钮，平时不吵
 - 删错了：底栏 5 秒内点「撤销」
-- 右键卡片 → 归档到分类 / 置顶
+- 右键卡片 → 分类 / 归档到分类 / 置顶
 - 键盘 `↑` `↓` 选、`Enter` 开、`Del` 删
 - `Alt+O` 一键透明/不透明，`…` 菜单里的滑条可拖到任意浓度，想看清下面的窗口就调淡
 - 窗口位置和大小记在 `state\windows\`，下次回到原处
@@ -88,6 +88,7 @@ Win11 便签的正经替代：卡片墙 + 独立便签窗口 + 桌面贴纸 + �
 ```markdown
 ---
 color: yellow
+category: 工作
 pinned: true
 ---
 本周工作
