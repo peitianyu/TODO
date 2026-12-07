@@ -174,7 +174,7 @@ static void strip_trailing_meta(char *s) {    for (;;) {
         while (at > s && at[-1] != ' ' && at[-1] != '\t') at--;
         bool meta = !strncmp(at, "@started(", 9) || !strncmp(at, "@done(", 6) ||
                     !strncmp(at, "@cancelled(", 11) || !strncmp(at, "@est(", 5) ||
-                    !strncmp(at, "@due(", 5);
+                    !strncmp(at, "@took(", 6) || !strncmp(at, "@due(", 5);
         if (!meta) return;
         *at = 0;
     }
@@ -1604,77 +1604,182 @@ static bool put_field(char *buf, char *p, size_t *len, const char *name) {
     return insert_text(buf, p + *len, stamp, strlen(stamp));
 }
 
-bool tp_toggle_done_line(char *buf, int line_no) {
+/* 追加一个 “@name(value)” 字段（不带时间戳），已存在则不动 */
+static bool put_field_text(char *buf, char *p, size_t *len, const char *name, const char *value) {
+    size_t nlen = strlen(name);
+    for (size_t i = 0; i + nlen <= *len; i++)
+        if (memcmp(p + i, name, nlen) == 0) return false;
+
+    char tag[96];
+    snprintf(tag, sizeof tag, " %s%s)", name, value);
+    return insert_text(buf, p + *len, tag, strlen(tag));
+}
+
+/* 秒数 → "45s" / "30m" / "1h30m" / "2d3h"（与 @est 写法一致） */
+void tp_format_duration(long long secs, char *out, size_t cap) {
+    if (!out || cap < 2) return;
+    out[0] = 0;
+    if (secs < 0) secs = 0;
+    long long d = secs / 86400, h = secs % 86400 / 3600, m = secs % 3600 / 60, s = secs % 60;
+    if (d > 0) snprintf(out, cap, "%lldd%lldh", d, h);
+    else if (h > 0) {
+        if (m) snprintf(out, cap, "%lldh%02lldm", h, m);
+        else snprintf(out, cap, "%lldh", h);
+    } else if (m > 0) snprintf(out, cap, "%lldm", m);
+    else snprintf(out, cap, "%llds", s);
+}
+
+/* 行首任务符号的状态：没有方框 = LINE_NONE（普通行） */
+enum { LINE_NONE = 0, LINE_OPEN, LINE_DONE, LINE_CANCEL };
+
+static int line_task_state(const char *p, size_t len) {
+    size_t off = 0;
+    while (off < len && (p[off] == ' ' || p[off] == '\t')) off++;
+    if (off + 3 <= len) {
+        if (!memcmp(p + off, SYM_BOX, 3)) return LINE_OPEN;
+        if (!memcmp(p + off, SYM_DONE, 3)) return LINE_DONE;
+        if (!memcmp(p + off, SYM_CANCEL, 3)) return LINE_CANCEL;
+    }
+    if (off + 5 <= len) {
+        if (!memcmp(p + off, "- [ ]", 5)) return LINE_OPEN;
+        if (!memcmp(p + off, "- [x]", 5)) return LINE_DONE;
+        if (!memcmp(p + off, "- [-]", 5)) return LINE_CANCEL;
+    }
+    return LINE_NONE;
+}
+
+/* 把第 line_no 行改成 state 对应的方框；普通行先插一个 ☐（与 Ctrl+Enter 一致，丢掉行首空白）。
+ * md 行保持 "- [ ]" 风格，符号行写 ☐/☑/✘。 */
+static bool line_set_state(char *buf, int line_no, int state) {
     size_t len = 0;
     char *p = buf_line(buf, line_no, &len);
     if (!p) return false;
     size_t off = 0;
     while (off < len && (p[off] == ' ' || p[off] == '\t')) off++;
 
-    bool md_box = off + 5 <= len && !memcmp(p + off, "- [ ]", 5);
-    bool md_done = off + 5 <= len && !memcmp(p + off, "- [x]", 5);
-    bool md_cancel = off + 5 <= len && !memcmp(p + off, "- [-]", 5);
-    bool sym_box = off + 3 <= len && !memcmp(p + off, SYM_BOX, 3);
-    bool sym_done = off + 3 <= len && !memcmp(p + off, SYM_DONE, 3);
-    bool sym_cancel = off + 3 <= len && !memcmp(p + off, SYM_CANCEL, 3);
-
-    if (md_done) { p[off + 3] = ' '; }
-    else if (md_box) { p[off + 3] = 'x'; }
-    else if (md_cancel) { memcpy(p + off, "- [x]", 5); }
-    else if (sym_done) { memcpy(p + off, SYM_BOX, 3); }
-    else if (sym_box || sym_cancel) { memcpy(p + off, SYM_DONE, 3); }
-    else if (!insert_text(buf, p + off, SYM_DONE " ", 4)) return false;
-
-    p = buf_line(buf, line_no, &len);
-    if (md_done || sym_done) {   /* 取消完成：去掉完成时间 */
-        drop_field(buf, p, &len, "@done(");
+    if (line_task_state(p, len) == LINE_NONE) {
+        if (state == LINE_NONE) return true;
+        if (strlen(buf) + 4 >= TP_BODY_CAP) return false;
+        const char *sym = state == LINE_DONE ? SYM_DONE " "
+                        : state == LINE_CANCEL ? SYM_CANCEL " " : SYM_BOX " ";
+        size_t rest = strlen(p + off);
+        memmove(p + 4, p + off, rest + 1);
+        memcpy(p, sym, 4);
         return true;
     }
-    drop_field(buf, p, &len, "@done(");
-    p = buf_line(buf, line_no, &len);
-    drop_field(buf, p, &len, "@cancelled(");
-    p = buf_line(buf, line_no, &len);
-    put_field(buf, p, &len, "@done(");
+
+    char md = state == LINE_DONE ? 'x' : state == LINE_CANCEL ? '-' : ' ';
+    const char *sym = state == LINE_DONE ? SYM_DONE
+                    : state == LINE_CANCEL ? SYM_CANCEL : SYM_BOX;
+    if (off + 5 <= len && p[off] == '-' && p[off + 1] == ' ') {
+        char box[5] = { '-', ' ', '[', md, ']' };
+        memcpy(p + off, box, 5);
+    } else {
+        memcpy(p + off, sym, 3);
+    }
     return true;
 }
 
+/* 把第 line_no 行的 @started 结算成 @took(用时)：没有 @started 就什么都不做。
+ * took 非空时把 "1h30m" 这样的文本抄出去（给底栏提示用）。 */
+static bool settle_started(char *buf, int line_no, char *took, size_t cap) {
+    if (took && cap) took[0] = 0;
+    size_t len = 0;
+    char *p = buf_line(buf, line_no, &len);
+    if (!p) return false;
+    time_t st = 0;
+    if (!line_stamp(p, len, "@started(", &st)) return false;
+
+    long long secs = (long long)time(NULL) - (long long)st;
+    if (secs < 0) secs = 0;
+    char dur[32];
+    tp_format_duration(secs, dur, sizeof dur);
+    if (took && cap) snprintf(took, cap, "%s", dur);
+
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@started(");
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@took(");          /* 只留这一次的用时 */
+    p = buf_line(buf, line_no, &len);
+    put_field_text(buf, p, &len, "@took(", dur);
+    return true;
+}
+
+/* Alt+D：完成 ⇄ 未完成。完成时停掉计时，并把用时记成 @took。 */
+bool tp_toggle_done_line_took(char *buf, int line_no, char *took, size_t cap) {
+    if (took && cap) took[0] = 0;
+    size_t len = 0;
+    char *p = buf_line(buf, line_no, &len);
+    if (!p) return false;
+    bool was_done = line_task_state(p, len) == LINE_DONE;
+
+    if (!line_set_state(buf, line_no, was_done ? LINE_OPEN : LINE_DONE)) return false;
+
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@done(");
+    if (was_done) return true;               /* 恢复未完成：@took 留着当记录 */
+
+    p = buf_line(buf, line_no, &len);
+    drop_field(buf, p, &len, "@cancelled(");
+    settle_started(buf, line_no, took, cap); /* 完成即停止计时，并记下用时 */
+    p = buf_line(buf, line_no, &len);
+    return put_field(buf, p, &len, "@done(");
+}
+
+bool tp_toggle_done_line(char *buf, int line_no) {
+    return tp_toggle_done_line_took(buf, line_no, NULL, 0);
+}
+
+/* 第 line_no 行已有的 @took(用时)，没有返回 false */
+bool tp_line_took(const char *body, int line_no, char *out, size_t cap) {
+    if (!body || !out || cap < 2) return false;
+    out[0] = 0;
+    size_t len = 0;
+    char *p = buf_line((char *)body, line_no, &len);
+    if (!p) return false;
+    for (size_t i = 0; i + 6 <= len; i++) {
+        if (memcmp(p + i, "@took(", 6) != 0) continue;
+        const char *s = p + i + 6;
+        const char *e = memchr(s, ')', len - (i + 6));
+        if (!e || e == s) return false;
+        snprintf(out, cap, "%.*s", (int)(e - s), s);
+        return true;
+    }
+    return false;
+}
+
+/* Alt+C：取消 ⇄ 恢复。取消时同样停掉计时并记录用时。 */
 bool tp_toggle_cancelled_line(char *buf, int line_no) {
     size_t len = 0;
     char *p = buf_line(buf, line_no, &len);
     if (!p) return false;
-    size_t off = 0;
-    while (off < len && (p[off] == ' ' || p[off] == '\t')) off++;
+    bool was_cancel = line_task_state(p, len) == LINE_CANCEL;
 
-    bool md_box = off + 5 <= len && !memcmp(p + off, "- [ ]", 5);
-    bool md_done = off + 5 <= len && !memcmp(p + off, "- [x]", 5);
-    bool md_cancel = off + 5 <= len && !memcmp(p + off, "- [-]", 5);
-    bool sym_box = off + 3 <= len && !memcmp(p + off, SYM_BOX, 3);
-    bool sym_done = off + 3 <= len && !memcmp(p + off, SYM_DONE, 3);
-    bool sym_cancel = off + 3 <= len && !memcmp(p + off, SYM_CANCEL, 3);
-
-    if (md_cancel) { memcpy(p + off, "- [ ]", 5); }
-    else if (md_box || md_done) { memcpy(p + off, "- [-]", 5); }
-    else if (sym_cancel) { memcpy(p + off, SYM_BOX, 3); }
-    else if (sym_box || sym_done) { memcpy(p + off, SYM_CANCEL, 3); }
-    else if (!insert_text(buf, p + off, SYM_CANCEL " ", 4)) return false;
+    if (!line_set_state(buf, line_no, was_cancel ? LINE_OPEN : LINE_CANCEL)) return false;
 
     p = buf_line(buf, line_no, &len);
-    if (md_cancel || sym_cancel) {
-        drop_field(buf, p, &len, "@cancelled(");
-        return true;
-    }
     drop_field(buf, p, &len, "@cancelled(");
+    if (was_cancel) return true;
+
     p = buf_line(buf, line_no, &len);
     drop_field(buf, p, &len, "@done(");
+    settle_started(buf, line_no, NULL, 0);   /* 取消也算一次用时记录 */
     p = buf_line(buf, line_no, &len);
-    put_field(buf, p, &len, "@cancelled(");
-    return true;
+    return put_field(buf, p, &len, "@cancelled(");
 }
 
+/* Alt+S：开始 / 停止计时。只对未完成任务有意义：普通行先变成 ☐ 任务，
+ * 已完成/已取消的行不改（返回 false，不触发保存）。 */
 bool tp_toggle_started_line(char *buf, int line_no) {
     size_t len = 0;
     char *p = buf_line(buf, line_no, &len);
     if (!p) return false;
+    int state = line_task_state(p, len);
+    if (state == LINE_DONE || state == LINE_CANCEL) return false;
+
+    if (!line_set_state(buf, line_no, LINE_OPEN)) return false;
+
+    p = buf_line(buf, line_no, &len);
     if (drop_field(buf, p, &len, "@started(")) return true;
     p = buf_line(buf, line_no, &len);
     return put_field(buf, p, &len, "@started(");
@@ -1872,7 +1977,8 @@ bool tp_insert_text(char *buf, size_t cap, int pos, const char *text, int *caret
     return true;
 }
 
-/* Alt+E：当前行 @est 循环 15m → 30m → 1h → 2h → 删除；自定义值回到 15m */
+/* Alt+E：当前行 @est 循环 15m → 30m → 1h → 2h → 删除；自定义值回到 15m。
+ * 普通行先补成 ☐ 任务（预计时间只对任务有意义）。 */
 bool tp_cycle_est(char *buf, size_t cap, int line_no, int *caret) {
     if (caret) *caret = -1;
     if (!buf) return false;
@@ -1880,6 +1986,12 @@ bool tp_cycle_est(char *buf, size_t cap, int line_no, int *caret) {
     size_t len = 0;
     char *p = buf_line(buf, line_no, &len);
     if (!p) return false;
+    if (line_task_state(p, len) == LINE_NONE) {
+        if (!line_set_state(buf, line_no, LINE_OPEN)) return false;
+        len = 0;
+        p = buf_line(buf, line_no, &len);
+        if (!p) return false;
+    }
 
     int cur = line_est_min(p, len);
     int next;

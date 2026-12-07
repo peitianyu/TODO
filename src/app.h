@@ -101,6 +101,9 @@ typedef struct {
     bool export_mode;
     double copy_ok_at;                /* 最近一次「复制为图片」的时间 */
     bool copy_failed;
+    /* 完成任务时的用时提示：底栏显示 3 秒（不落盘） */
+    char stat_text[64];
+    double stat_at;
     /* 快捷键面板：F1 或底栏 ? 打开；不落盘 */
     bool help_open;
     bool opacity_dirty;               /* 滑条还在拖：先只改窗口，松手再落盘 */
@@ -151,6 +154,12 @@ bool tp_toggle_box_line(char *buf, int line_no, int *caret);
 bool tp_add_task_after(char *buf, size_t cap, int line_no, int *caret);
 int  tp_title_line(const char *body);
 bool tp_toggle_done_line(char *buf, int line_no);
+/* 同上；刚完成且原来在计时时，把用时（如 "1h30m"）写进 took，用于底栏提示 */
+bool tp_toggle_done_line_took(char *buf, int line_no, char *took, size_t cap);
+/* 第 line_no 行已有的 @took(用时)，没有返回 false */
+bool tp_line_took(const char *body, int line_no, char *out, size_t cap);
+/* 秒数 → "45s" / "30m" / "1h30m" / "2d3h"（@est/@took 用的紧凑写法） */
+void tp_format_duration(long long secs, char *out, size_t cap);
 bool tp_toggle_cancelled_line(char *buf, int line_no);
 bool tp_toggle_started_line(char *buf, int line_no);
 int  tp_archive_done(char *buf, size_t cap);

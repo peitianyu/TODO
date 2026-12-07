@@ -163,7 +163,7 @@ typedef struct tp_hint_group { const char *title; const tp_key_hint *items; int 
 
 static const tp_key_hint HINTS_TASK[] = {
     { "Ctrl Enter",  "切换 / 新建任务框" },
-    { "Alt D",       "完成 \xE2\x87\x84 未完成" },
+    { "Alt D",       "完成 \xE2\x87\x84 未完成（用时记 @took）" },
     { "Alt C",       "取消 \xE2\x87\x84 恢复" },
     { "Alt S",       "开始 / 停止计时" },
     { "Alt E",       "预计耗时 15m→2h→删除" },
@@ -862,8 +862,14 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                 int caret = -1;
                 if (cui_shortcut(ui, CUI_MOD_ALT | CUI_MOD_SHIFT, CUI_KEY_A))
                     changed = tp_archive_done(a->body, sizeof a->body) > 0;
-                else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_D))
-                    changed = tp_toggle_done_line(a->body, r.line);
+                else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_D)) {
+                    char took[32];
+                    changed = tp_toggle_done_line_took(a->body, r.line, took, sizeof took);
+                    if (changed && took[0]) {   /* 刚完成：底栏报一句用时 */
+                        snprintf(a->stat_text, sizeof a->stat_text, "已完成 · 用时 %s", took);
+                        a->stat_at = now;
+                    }
+                }
                 else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_C))
                     changed = tp_toggle_cancelled_line(a->body, r.line);
                 else if (cui_shortcut(ui, CUI_MOD_ALT, CUI_KEY_S))
@@ -905,6 +911,9 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
             if (a->copy_ok_at > 0 && now - a->copy_ok_at < 2.0) {
                 status = a->copy_failed ? "复制失败" : "已复制为图片";
                 color = a->copy_failed ? CUI_COLOR_DANGER : CUI_COLOR_SUCCESS;
+            } else if (a->stat_at > 0 && now - a->stat_at < 3.0) {
+                status = a->stat_text;          /* 刚完成的用时提示 */
+                color = CUI_COLOR_SUCCESS;
             } else {
                 status = a->save_failed ? "保存失败" : (a->dirty ? "编辑中…" : "已保存");
                 if (a->save_failed) color = CUI_COLOR_DANGER;

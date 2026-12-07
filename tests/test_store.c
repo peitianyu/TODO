@@ -18,6 +18,20 @@ static const char *read_all_text(const char *path) {
     return buf;
 }
 
+/* 非致命断言：一次跑完所有用例，最后统一报失败数 */
+static int g_failures = 0;
+#define CHECK(cond) do { \
+        if (!(cond)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #cond); g_failures++; } \
+    } while (0)
+
+static int count_sub(const char *s, const char *sub) {
+    int n = 0;
+    size_t step = strlen(sub);
+    if (!step) return 0;
+    for (const char *p = s; (p = strstr(p, sub)) != NULL; p += step) n++;
+    return n;
+}
+
 int main(void) {
 #ifdef _WIN32
     int rc = system("rmdir /s /q tp-test-tmp >nul 2>nul");
@@ -375,6 +389,173 @@ int main(void) {
     assert(strstr(eb, "@est(15m)") != NULL);
     assert(strstr(eb, "45m") == NULL);
 
+    /* ---- Alt+D / Alt+C / Alt+S / Alt+E 之间的状态一致性 ---- */
+    {
+        char x[512];
+
+        /* 完成：清掉 @cancelled 与 @started（停止计时），保留 @est，只留一个 @done */
+        snprintf(x, sizeof x, "☐ 写报告 @started(2026-01-01T09:00:00) @est(30m)");
+        CHECK(tp_toggle_done_line(x, 1));
+        CHECK(strstr(x, "☑ 写报告") != NULL);
+        CHECK(count_sub(x, "@done(") == 1);
+        CHECK(count_sub(x, "@started(") == 0);
+        CHECK(count_sub(x, "@took(") == 1);         /* 完成时留下用时 */
+        CHECK(count_sub(x, "@est(") == 1);
+        CHECK(count_sub(x, "@cancelled(") == 0);
+
+        /* 再按一次：回到未完成，@done 去掉，计时不会自己回来 */
+        CHECK(tp_toggle_done_line(x, 1));
+        CHECK(strstr(x, "☐ 写报告") != NULL);
+        CHECK(count_sub(x, "@done(") == 0);
+        CHECK(count_sub(x, "@started(") == 0);
+        CHECK(count_sub(x, "@took(") == 1);         /* 用时记录保留 */
+
+        /* 完成时把 @started 结算成 @took(用时)，写法与 @est 一致（90 分钟 = 1h30m） */
+        {
+            char stamp[40], took[32] = "";
+            time_t ago = time(NULL) - 5400;
+            struct tm tmv3;
+#ifdef _WIN32
+            localtime_s(&tmv3, &ago);
+#else
+            localtime_r(&ago, &tmv3);
+#endif
+            strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tmv3);
+
+            snprintf(x, sizeof x, "☐ 计时 @started(%s)", stamp);
+            CHECK(tp_toggle_done_line_took(x, 1, took, sizeof took));
+            CHECK(strcmp(took, "1h30m") == 0);
+            CHECK(strstr(x, "@took(1h30m)") != NULL);
+            CHECK(count_sub(x, "@took(") == 1);
+            CHECK(count_sub(x, "@started(") == 0);
+            char rd[32];
+            CHECK(tp_line_took(x, 1, rd, sizeof rd) && strcmp(rd, "1h30m") == 0);
+
+            /* 恢复未完成再重新完成：只留一个 @took，不会越积越多 */
+            CHECK(tp_toggle_done_line(x, 1));
+            CHECK(count_sub(x, "@took(") == 1);
+            CHECK(tp_toggle_started_line(x, 1));
+            CHECK(tp_toggle_done_line(x, 1));
+            CHECK(count_sub(x, "@took(") == 1);
+            CHECK(count_sub(x, "@started(") == 0);
+
+            /* 从未计时就完成：不凭空记用时 */
+            snprintf(x, sizeof x, "☐ 无计时");
+            CHECK(tp_toggle_done_line(x, 1));
+            CHECK(count_sub(x, "@took(") == 0);
+
+            /* 取消也记录用时 */
+            snprintf(x, sizeof x, "☐ 半途取消 @started(%s)", stamp);
+            CHECK(tp_toggle_cancelled_line(x, 1));
+            CHECK(strstr(x, "✘ 半途取消") != NULL);
+            CHECK(count_sub(x, "@took(") == 1);
+            CHECK(count_sub(x, "@started(") == 0);
+
+            /* 用时格式：秒 / 分 / 小时 / 小时+分 / 天+小时 */
+            char dur[32];
+            tp_format_duration(45, dur, sizeof dur);                       CHECK(strcmp(dur, "45s") == 0);
+            tp_format_duration(30 * 60, dur, sizeof dur);                  CHECK(strcmp(dur, "30m") == 0);
+            tp_format_duration(2 * 3600, dur, sizeof dur);                 CHECK(strcmp(dur, "2h") == 0);
+            tp_format_duration(90 * 60, dur, sizeof dur);                  CHECK(strcmp(dur, "1h30m") == 0);
+            tp_format_duration(2 * 86400 + 3 * 3600, dur, sizeof dur);     CHECK(strcmp(dur, "2d3h") == 0);
+        }
+
+        /* 已完成 / 已取消的行按 Alt+S 不改任何东西（不计时） */
+        snprintf(x, sizeof x, "☑ 已完成 @done(2026-01-01T10:00:00)");
+        CHECK(!tp_toggle_started_line(x, 1));
+        CHECK(strcmp(x, "☑ 已完成 @done(2026-01-01T10:00:00)") == 0);
+        snprintf(x, sizeof x, "✘ 已取消 @cancelled(2026-01-01T10:00:00)");
+        CHECK(!tp_toggle_started_line(x, 1));
+        CHECK(strstr(x, "@started(") == NULL);
+
+        /* 完成 ⇄ 取消：标记与时间戳互斥，计时保持停止 */
+        snprintf(x, sizeof x, "☐ 任务 @started(2026-01-01T09:00:00) @est(15m)");
+        CHECK(tp_toggle_cancelled_line(x, 1));
+        CHECK(strstr(x, "✘ 任务") != NULL);
+        CHECK(count_sub(x, "@cancelled(") == 1);
+        CHECK(count_sub(x, "@done(") == 0);
+        CHECK(count_sub(x, "@started(") == 0);
+        CHECK(count_sub(x, "@took(") == 1);
+
+        CHECK(tp_toggle_done_line(x, 1));           /* 取消 → 完成 */
+        CHECK(strstr(x, "☑ 任务") != NULL);
+        CHECK(count_sub(x, "@done(") == 1);
+        CHECK(count_sub(x, "@cancelled(") == 0);
+        CHECK(count_sub(x, "@started(") == 0);
+
+        CHECK(tp_toggle_cancelled_line(x, 1));      /* 完成 → 取消 */
+        CHECK(strstr(x, "✘ 任务") != NULL);
+        CHECK(count_sub(x, "@cancelled(") == 1);
+        CHECK(count_sub(x, "@done(") == 0);
+
+        CHECK(tp_toggle_cancelled_line(x, 1));      /* 取消 → 未完成 */
+        CHECK(strstr(x, "☐ 任务") != NULL);
+        CHECK(count_sub(x, "@cancelled(") == 0);
+        CHECK(count_sub(x, "@done(") == 0);
+        CHECK(count_sub(x, "@started(") == 0);
+
+        /* Alt+S：普通行先变成 ☐ 任务；再按一下停止计时 */
+        snprintf(x, sizeof x, "普通行");
+        CHECK(tp_toggle_started_line(x, 1));
+        CHECK(strstr(x, "☐ 普通行") != NULL);
+        CHECK(count_sub(x, "@started(") == 1);
+        CHECK(tp_toggle_started_line(x, 1));
+        CHECK(count_sub(x, "@started(") == 0);
+
+        /* 普通行 Alt+D / Alt+C：分别成为 ☑ / ✘ 并带时间戳 */
+        snprintf(x, sizeof x, "甲");
+        CHECK(tp_toggle_done_line(x, 1));
+        CHECK(strstr(x, "☑ 甲") != NULL && count_sub(x, "@done(") == 1);
+        snprintf(x, sizeof x, "乙");
+        CHECK(tp_toggle_cancelled_line(x, 1));
+        CHECK(strstr(x, "✘ 乙") != NULL && count_sub(x, "@cancelled(") == 1);
+
+        /* Markdown 行保持 "- [ ] / - [x] / - [-]" 风格，字段同样互斥 */
+        snprintf(x, sizeof x, "- [ ] md @started(2026-01-01T09:00:00)");
+        CHECK(tp_toggle_done_line(x, 1));
+        CHECK(strstr(x, "- [x] md") != NULL);
+        CHECK(count_sub(x, "@started(") == 0);
+        CHECK(count_sub(x, "@done(") == 1);
+        CHECK(tp_toggle_cancelled_line(x, 1));
+        CHECK(strstr(x, "- [-] md") != NULL);
+        CHECK(count_sub(x, "@done(") == 0);
+        CHECK(count_sub(x, "@cancelled(") == 1);
+        CHECK(tp_toggle_cancelled_line(x, 1));
+        CHECK(strstr(x, "- [ ] md") != NULL);
+        CHECK(count_sub(x, "@cancelled(") == 0);
+
+        /* Alt+E：普通行也先补任务框；轮换不重复追加、不弄丢 @started */
+        snprintf(x, sizeof x, "看文档");
+        CHECK(tp_cycle_est(x, sizeof x, 1, NULL));
+        CHECK(strstr(x, "☐ 看文档 @est(15m)") != NULL);
+        CHECK(tp_toggle_started_line(x, 1));
+        CHECK(count_sub(x, "@started(") == 1);
+        CHECK(tp_cycle_est(x, sizeof x, 1, NULL));
+        CHECK(strstr(x, "@est(30m)") != NULL && count_sub(x, "@est(") == 1);
+        CHECK(count_sub(x, "@started(") == 1);
+        CHECK(tp_cycle_est(x, sizeof x, 1, NULL));
+        CHECK(strstr(x, "@est(1h)") != NULL && count_sub(x, "@est(") == 1);
+        CHECK(tp_cycle_est(x, sizeof x, 1, NULL));
+        CHECK(strstr(x, "@est(2h)") != NULL && count_sub(x, "@est(") == 1);
+        CHECK(tp_cycle_est(x, sizeof x, 1, NULL));
+        CHECK(count_sub(x, "@est(") == 0);
+        CHECK(count_sub(x, "@started(") == 1);      /* 删掉 est 不影响计时 */
+
+        /* 只改目标行：前面行的同名时间戳不动 */
+        snprintf(x, sizeof x, "☐ 一 @started(2026-01-01T09:00:00)\n☐ 二");
+        CHECK(tp_toggle_done_line(x, 2));
+        CHECK(strstr(x, "☐ 一 @started(2026-01-01T09:00:00)") != NULL);
+        CHECK(strstr(x, "☑ 二 @done(") != NULL);
+
+        /* 越界行号：全是 false，不改内容 */
+        snprintf(x, sizeof x, "☐ 一");
+        CHECK(!tp_toggle_done_line(x, 9));
+        CHECK(!tp_toggle_cancelled_line(x, 9));
+        CHECK(!tp_toggle_started_line(x, 9));
+        CHECK(!tp_cycle_est(x, sizeof x, 9, NULL));
+        CHECK(strcmp(x, "☐ 一") == 0);
+    }
+
     /* 多级、尚不存在的目录也要能自己建 */
 #ifdef _WIN32
     _putenv_s("TODOPLUS_DIR", "tp-test-tmp\\deep\\nested");
@@ -402,6 +583,10 @@ int main(void) {
     assert(bf != NULL);
     if (bf) fclose(bf);
 
+    if (g_failures) {
+        fprintf(stderr, "test_store: %d failure(s)\n", g_failures);
+        return 1;
+    }
     puts("test_store: ok");
     return 0;
 }
