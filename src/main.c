@@ -83,11 +83,14 @@ static bool list_lock_acquire(void) {
 
 /* ------------------------------------------------------------------------ */
 /* 同一份数据只开一个窗口：重复启动时把已有窗口调到最前，而不是报错。       */
-/* 窗口属性不能跨进程读，所以用 WM_COPYDATA 逐个问：「这条便签是你吗？」     */
+/* 先按窗口属性（TodoPlusList / TodoPlusNote）认出本程序的窗口，再用        */
+/* WM_COPYDATA 问「这条便签/列表是你吗？」；不能只看回包值——Notepad++ 等    */
+/* 程序对 WM_COPYDATA 也会返回 1，所以用自己的应答码 TP_CD_REPLY。           */
 /* ------------------------------------------------------------------------ */
 #ifdef _WIN32
 #define TP_CD_NOTE 0x54504E54u   /* 'TPNT' */
 #define TP_CD_LIST 0x54504C53u   /* 'TPLS' */
+#define TP_CD_REPLY 0x54505259u  /* 'TPRY'：认领窗口的应答；不能用 1，别的程序也会回 1 */
 
 static WNDPROC g_prev_wndproc = NULL;
 static char g_watch_path[TP_PATH_CAP];   /* 本窗口负责的便签（空 = 列表窗口） */
@@ -244,11 +247,11 @@ static LRESULT CALLBACK tp_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (what && cd->cbData > 0) {
             if (cd->dwData == TP_CD_LIST && !g_watch_path[0]) {
                 bring_to_front(hwnd);
-                return 1;
+                return TP_CD_REPLY;
             }
             if (cd->dwData == TP_CD_NOTE && g_watch_path[0] && same_path(what, g_watch_path)) {
                 bring_to_front(hwnd);
-                return 1;
+                return TP_CD_REPLY;
             }
         }
         return 0;
@@ -273,10 +276,10 @@ static ask_state g_ask;
 
 static BOOL CALLBACK ask_proc(HWND hwnd, LPARAM lp) {
     (void)lp;
-    /* 隐藏到托盘的列表/便签也要能被第二次启动唤起 */
-    if (!IsWindowVisible(hwnd) && !GetPropA(hwnd, "TodoPlusList") &&
-        !GetPropA(hwnd, "TodoPlusNote"))
-        return TRUE;
+    /* 只问本程序的窗口：窗口属性能告诉它是什么（隐藏到托盘的也要问）
+     * 不能只看 WM_COPYDATA 的返回值——Notepad++ 等别的程序也会回 1。 */
+    const char *want = g_ask.kind == TP_CD_LIST ? "TodoPlusList" : "TodoPlusNote";
+    if (!GetPropA(hwnd, want)) return TRUE;
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (!pid || pid == GetCurrentProcessId()) return TRUE;
@@ -286,7 +289,7 @@ static BOOL CALLBACK ask_proc(HWND hwnd, LPARAM lp) {
     cd.lpData = (void *)g_ask.arg;
     DWORD_PTR res = 0;
     if (SendMessageTimeoutA(hwnd, WM_COPYDATA, (WPARAM)hwnd, (LPARAM)&cd, SMTO_ABORTIFHUNG, 300, &res) &&
-        res == 1) {
+        res == TP_CD_REPLY) {
         g_ask.found = true;
         return FALSE;
     }
