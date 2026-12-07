@@ -327,6 +327,12 @@ void tp_close_window(void) {
     if (g_self_hwnd) PostMessageA(g_self_hwnd, WM_CLOSE, 0, 0);
 }
 
+void tp_minimize_window(void) {
+#ifdef _WIN32
+    if (g_self_hwnd) ShowWindow(g_self_hwnd, SW_MINIMIZE);
+#endif
+}
+
 void tp_set_topmost(bool on) {
 #ifdef _WIN32
     if (g_self_hwnd)
@@ -470,6 +476,16 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* 不带参数启动：接着上次关掉的那个窗口——上次是便签就开那条便签，不再每次都开列表 */
+    char last_note[TP_PATH_CAP];
+    bool explicit_mode = note_path || shot || copy_png || focus_list || spawn_index >= 0 ||
+                         open_index >= 0 || start_archive || start_trash || hover_index >= 0;
+    bool resumed_last = false;
+    if (!explicit_mode && tp_last_open_note(last_note, sizeof last_note)) {
+        note_path = last_note;
+        resumed_last = true;
+    }
+
     static tp_app app;
     bool note_mode = note_path != NULL;
     if (note_mode) {
@@ -481,10 +497,18 @@ int main(int argc, char **argv) {
         }
 #endif
         if (!tp_open_single(&app, note_path)) {
-            fprintf(stderr, "无法打开便签: %s\n", note_path);
-            return 1;
+            if (!resumed_last) {
+                fprintf(stderr, "无法打开便签: %s\n", note_path);
+                return 1;
+            }
+            /* 上次的便签打不开：退回列表，别卡住启动 */
+            note_path = NULL;
+            note_mode = false;
+        } else if (!shot && !copy_png) {
+            tp_last_open_save(note_path);   /* 记住这条便签，下次接着开 */
         }
-    } else {
+    }
+    if (!note_mode) {
 #ifdef _WIN32
         /* 列表也只开一个：再次启动 exe 就把旧窗口提到前面，免得两个进程抢同一个 notes 目录 */
         if (!shot && spawn_index < 0 && !list_lock_acquire()) {
@@ -496,6 +520,7 @@ int main(int argc, char **argv) {
             fputs("无法初始化数据目录（HOME / USERPROFILE / TODOPLUS_DIR）\n", stderr);
             return 1;
         }
+        if (!shot && !copy_png) tp_last_open_save(NULL);   /* 开的是列表：下次启动仍开列表 */
         app.force_hover = hover_index;
         app.selected = -1;
         if (start_archive) {

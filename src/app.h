@@ -119,6 +119,9 @@ bool tp_ensure_dir(const char *path);
 void tp_store_reload(tp_app *a);
 bool tp_load_body(tp_app *a, int index);
 bool tp_open_single(tp_app *a, const char *path);
+/* 上次打开的窗口：读回上次的便签路径（文件已不在时返回 false）；note_path 传 NULL/"" 记成列表 */
+bool tp_last_open_note(char *out, size_t cap);
+bool tp_last_open_save(const char *note_path);
 bool tp_new_note_near(const char *note_path, char *out, size_t cap);
 bool tp_save_body(tp_app *a);
 bool tp_create_note(tp_app *a, char *out, size_t cap);
@@ -200,6 +203,7 @@ void tp_ui_note(cui_ctx *ui, tp_app *a);
 void tp_open_note_window(tp_app *a, int index);
 void tp_spawn_note_path(const char *path);
 void tp_close_window(void);
+void tp_minimize_window(void);
 void tp_set_topmost(bool on);
 void tp_apply_sticker(bool on);      /* 贴纸窗口：半透明 + 总在最上 + 不抢焦点 + 啻边 */
 void tp_apply_opacity(int pct);      /* 窗口透明度（贴纸默认 92，设了就听 pct） */

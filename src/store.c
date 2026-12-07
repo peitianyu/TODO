@@ -893,6 +893,58 @@ bool tp_open_single(tp_app *a, const char *path) {
     return true;
 }
 
+/* ---- 上次打开的窗口 ----------------------------------------------------
+ * 存 <root>/state/last.txt，一行："note=<便签路径>" 或 "list"。
+ * 不带参数启动时先读它：上次是便签就接着开那条便签，否则开列表。
+ * root 与便签目录同一套规则（TODOPLUS_DIR 优先，否则执行文件所在目录）。 */
+static bool last_open_base(char *out, size_t cap) {
+    const char *env = getenv("TODOPLUS_DIR");
+    if (env && env[0]) {
+        snprintf(out, cap, "%s", env);
+        return true;
+    }
+    return exe_dir(out, cap);
+}
+
+bool tp_last_open_note(char *out, size_t cap) {
+    if (!out || cap < 2) return false;
+    out[0] = 0;
+    char base[TP_PATH_CAP], path[TP_PATH_CAP], line[TP_PATH_CAP];
+    if (!last_open_base(base, sizeof base)) return false;
+    snprintf(path, sizeof path, "%.430s/state/last.txt", base);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    bool ok = false;
+    if (fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (strncmp(line, "note=", 5) == 0 && line[5]) {
+            snprintf(out, cap, "%s", line + 5);
+            ok = true;
+        }
+    }
+    fclose(f);
+    if (ok && !file_mtime(out, NULL)) {   /* 便签已删/移走：退回列表 */
+        out[0] = 0;
+        ok = false;
+    }
+    return ok;
+}
+
+bool tp_last_open_save(const char *note_path) {
+    char base[TP_PATH_CAP], dir[TP_PATH_CAP], path[TP_PATH_CAP];
+    if (!last_open_base(base, sizeof base)) return false;
+    snprintf(dir, sizeof dir, "%.430s/state", base);
+    if (!tp_ensure_dir(dir)) return false;
+    snprintf(path, sizeof path, "%.430s/state/last.txt", base);
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = note_path && note_path[0] ? fprintf(f, "note=%s\n", note_path) > 0
+                                        : fprintf(f, "list\n") > 0;
+    if (fclose(f) != 0) ok = false;
+    return ok;
+}
+
 int tp_find_note(tp_app *a, const char *name) {    for (int i = 0; i < a->count; i++)
         if (strcmp(a->items[i].name, name) == 0) return i;
     return -1;
