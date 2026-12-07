@@ -424,9 +424,6 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
             cui_spacer(ui);
             if (cui_icon_button(ui, CUI_ICON_PLUS, .size = CUI_SIZE_SM, .tooltip = "新建便签"))
                 new_note_window(a);
-            if (cui_icon_button(ui, CUI_ICON_MINUS, .size = CUI_SIZE_SM,
-                                .variant = CUI_BUTTON_GHOST, .tooltip = "最小化"))
-                tp_minimize_window();
             if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "关闭"))
                 tp_close_window();
         }
@@ -799,9 +796,6 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                     tp_set_topmost(on);
                     tp_set_ontop(a, 0, on);
                 }
-                if (cui_icon_button(ui, CUI_ICON_MINUS, .size = CUI_SIZE_SM,
-                                    .variant = CUI_BUTTON_GHOST, .tooltip = "最小化"))
-                    tp_minimize_window();
                 if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "关闭"))
                     tp_close_window();
             }

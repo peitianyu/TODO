@@ -203,7 +203,6 @@ void tp_ui_note(cui_ctx *ui, tp_app *a);
 void tp_open_note_window(tp_app *a, int index);
 void tp_spawn_note_path(const char *path);
 void tp_close_window(void);
-void tp_minimize_window(void);
 void tp_set_topmost(bool on);
 void tp_apply_sticker(bool on);      /* 贴纸窗口：半透明 + 总在最上 + 不抢焦点 + 啻边 */
 void tp_apply_opacity(int pct);      /* 窗口透明度（贴纸默认 92，设了就听 pct） */

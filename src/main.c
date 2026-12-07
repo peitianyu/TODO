@@ -327,12 +327,6 @@ void tp_close_window(void) {
     if (g_self_hwnd) PostMessageA(g_self_hwnd, WM_CLOSE, 0, 0);
 }
 
-void tp_minimize_window(void) {
-#ifdef _WIN32
-    if (g_self_hwnd) ShowWindow(g_self_hwnd, SW_MINIMIZE);
-#endif
-}
-
 void tp_set_topmost(bool on) {
 #ifdef _WIN32
     if (g_self_hwnd)
