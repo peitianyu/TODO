@@ -39,6 +39,7 @@ graph TD
 | `src/ui.c` | 518 | 列表界面、便签界面、快捷键分发、右键菜单动作、删除/新建分类对话框 |
 | `src/store.c` | 1326 | 目录扫描、front matter 解析/改写、原子保存、文件移动、**以及 Markdown 文本变换** |
 | `src/image.c` | 103 | 剪贴板 CF_DIB → PNG，`assets/` 唯一路径 |
+| `src/update.c` | 400 | 查 GitHub release（WinINet，跟系统代理）、下载 `app.exe`、临时 .cmd 重启替换 |
 | `src/window.c` | 111 | 窗口位置/大小记忆：`state/windows/<key>.ini`，每个窗口一份 |
 | `tests/test_store.c` | 221 | 文件层回归（新建/保存/重读/改色/删除） |
 

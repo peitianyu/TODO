@@ -61,9 +61,28 @@ cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h) {
     if (h) *h = ih;
     return t;
 }
+
+/** Decode an image file to RGBA pixels for the application to edit (rotate, crop). */
+unsigned char *cui_image_load_pixels(const char *path, int *w, int *h) {
+    int iw = 0, ih = 0, comp = 0;
+    unsigned char *px = stbi_load(path, &iw, &ih, &comp, 4);
+    if (!px) return NULL;
+    if (w) *w = iw;
+    if (h) *h = ih;
+    return px;
+}
+
+void cui_image_free_pixels(unsigned char *px) { stbi_image_free(px); }
 #else
 unsigned char *cui__png_decode(const unsigned char *data, int len, int *w, int *h) { (void)data; (void)len; (void)w; (void)h; return NULL; }
 void cui__png_free(unsigned char *px) { (void)px; }
+unsigned char *cui_image_load_pixels(const char *path, int *w, int *h) {
+    (void)path;
+    if (w) *w = 0;
+    if (h) *h = 0;
+    return NULL;
+}
+void cui_image_free_pixels(unsigned char *px) { (void)px; }
 /** Report that loading is unavailable in builds without the bundled decoder. */
 cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h) {
     (void)ui; (void)path; (void)w; (void)h;

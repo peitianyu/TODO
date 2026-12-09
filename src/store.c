@@ -841,6 +841,20 @@ static bool exe_dir(char *out, size_t cap) {
     return true;
 }
 
+/* 应用里的路径（命令行参数、目录枚举）是系统代码页字节，而 CUI 的图片解码
+ * 按 UTF-8 认路径（cui_image.c 里开了 STBI_WINDOWS_UTF8），两者不一致时
+ * 含非 ASCII 字符的目录就会“图片丢失”。交给 CUI 之前统一转成 UTF-8。 */
+void tp_path_utf8(const char *in, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    if (!in) { out[0] = 0; return; }
+#ifdef _WIN32
+    wchar_t w[TP_PATH_CAP];
+    int wn = MultiByteToWideChar(CP_ACP, 0, in, -1, w, (int)(sizeof w / sizeof w[0]));
+    if (wn > 0 && WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0) return;
+#endif
+    snprintf(out, cap, "%s", in);
+}
+
 bool tp_store_init(tp_app *a) {
     memset(a, 0, sizeof *a);
     a->selected = -1;
@@ -861,6 +875,7 @@ bool tp_store_init(tp_app *a) {
     }
     /* 便签放在 root 下的 notes/（默认 root 就是执行文件所在目录） */
     snprintf(a->notes, sizeof a->notes, "%.480s/notes", a->root);
+    tp_path_utf8(a->notes, a->notes8, sizeof a->notes8);   /* 图片解码按 UTF-8 认路径 */
     snprintf(a->trash, sizeof a->trash, "%.480s/trash", a->root);
     snprintf(a->archive, sizeof a->archive, "%.480s/archive", a->notes);
 
@@ -936,6 +951,7 @@ bool tp_open_single(tp_app *a, const char *path) {
         char *slash = s1 > s2 ? s1 : s2;
         if (slash) *slash = 0;
     }
+    tp_path_utf8(a->notes, a->notes8, sizeof a->notes8);   /* 图片解码按 UTF-8 认路径 */
     snprintf(a->trash, sizeof a->trash, "%.500s/trash", a->root);
     tp_ensure_dir(a->trash);
 

@@ -1,4 +1,4 @@
-﻿# Todo+ 便签 · Windows 构建脚本
+# Todo+ 便签 · Windows 构建脚本
 #   .\build-win.ps1 lib       用 gcc 编 CUI → lib/libcui.a
 #   .\build-win.ps1 dev       gcc -O0 编应用 → bin/app_dev.exe（迭代，约 1 秒）
 #   .\build-win.ps1 release   gcc -O2 编应用 → bin/app.exe（发布）
@@ -26,7 +26,7 @@ $ar  = "ar"
 
 $winLibs = @(
     "-luser32", "-lgdi32", "-lopengl32", "-lshell32",
-    "-limm32", "-ldwmapi", "-lcomdlg32", "-lole32"
+    "-limm32", "-ldwmapi", "-lcomdlg32", "-lole32", "-lwininet"
 )
 
 function Cui-Sources {

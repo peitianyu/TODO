@@ -246,6 +246,107 @@ static void help_dialog(cui_ctx *ui, tp_app *a, bool for_note) {
     }
 }
 
+/* 点便签里的内联图片：开一个大图查看器（滚轮缩放、拖动平移、双击 100%/适应） */
+static void image_viewer_dialog(cui_ctx *ui, tp_app *a) {
+    if (!a->view_open || a->export_mode || a->help_open) return;
+    if (!a->view_img[0]) { a->view_open = false; return; }
+    char abs[TP_PATH_CAP];
+    if (a->view_img[0] == '/' || (a->view_img[0] && a->view_img[1] == ':'))
+        snprintf(abs, sizeof abs, "%s", a->view_img);
+    else   /* CUI 按 UTF-8 认路径：基目录用转好的那份，中文目录才不会“图片没有找到” */
+        snprintf(abs, sizeof abs, "%.400s/%s", a->notes8, a->view_img);
+    if (strcmp(abs, a->view_tex_path) != 0) {   /* 换了一张图：重载纹理，缩放回到“适应窗口” */
+        if (a->view_tex) cui_image_destroy(ui, a->view_tex);
+        a->view_tex = cui_image_load(ui, abs, &a->view_w, &a->view_h);
+        snprintf(a->view_tex_path, sizeof a->view_tex_path, "%s", abs);
+        memset(&a->view_state, 0, sizeof a->view_state);
+    }
+    /* 窗口有多高，查看器就给多高：留出标题栏和边框 */
+    cui_vec2 vp = cui_viewport_size(ui);
+    float w = vp.x - 60; if (w < 240) w = 240;
+    float h = vp.y - 130; if (h < 180) h = 180;
+    cui_dialog(ui, "图片", &a->view_open, .width = w, .draggable = true) {
+        if (a->view_tex)
+            cui_image_viewer(ui, "note-image", a->view_tex, a->view_w, a->view_h, &a->view_state,
+                             .width = CUI_FILL, .height = CUI_PX(h), .checkerboard = true);
+        else
+            cui_text(ui, "图片没有找到", .size = 12, .color = CUI_COLOR_DANGER);
+    }
+    if (!a->view_open) {   /* 关掉就放掉纹理：下次点开一张图再加载 */
+        if (a->view_tex) cui_image_destroy(ui, a->view_tex);
+        a->view_tex = 0;
+        a->view_tex_path[0] = 0;
+        a->view_img[0] = 0;
+    }
+}
+
+/* 检查更新：问 GitHub 最新的 release，有新版本就下载并换掉自己 */
+static void update_dialog(cui_ctx *ui, tp_app *a) {
+    if (!a->update_dlg) return;
+    int st = a->update_state;
+    char desc[256];
+    const char *title = "检查更新";
+    switch (st) {
+    case TP_UPD_AVAILABLE:
+        title = "发现新版本";
+        snprintf(desc, sizeof desc, "当前 v%s，GitHub 上是 v%s。下载完重启就换成新版。",
+                 TP_APP_VERSION, a->update_ver);
+        break;
+    case TP_UPD_LATEST:
+        title = "已经是最新版本";
+        snprintf(desc, sizeof desc, "当前 v%s，和 GitHub 上最新的 release 一致。", TP_APP_VERSION);
+        break;
+    case TP_UPD_FAILED:
+        title = "检查更新失败";
+        snprintf(desc, sizeof desc, "%s", a->update_msg[0] ? a->update_msg : "未知原因");
+        break;
+    case TP_UPD_READY:
+        title = "新版本已就绪";
+        snprintf(desc, sizeof desc, "v%s 已经下载好。立即更新会关掉窗口、替换程序并重新打开。",
+                 a->update_ver);
+        break;
+    case TP_UPD_DOWNLOADING:
+        title = "正在下载新版本";
+        snprintf(desc, sizeof desc, "v%s 下载中，完成后会提示重启。", a->update_ver);
+        break;
+    default:
+        snprintf(desc, sizeof desc, "正在问 GitHub 要最新的 release…");
+        break;
+    }
+
+    cui_dialog(ui, title, &a->update_dlg, .width = 340, .description = desc) {
+        if (st == TP_UPD_CHECKING || st == TP_UPD_DOWNLOADING) {
+            bool dl = st == TP_UPD_DOWNLOADING;
+            int pct = a->update_progress;
+            cui_column(ui, .width = CUI_FILL, .gap = 10, .pad_y = 4) {
+                cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                    cui_spinner(ui, 20, .style = dl ? CUI_SPINNER_DOWNLOAD : CUI_SPINNER_ARC);
+                    cui_text(ui, dl ? "正在下载新程序" : "正在检查版本", .size = 12);
+                }
+                if (dl)
+                    cui_progress(ui, pct < 0 ? 0 : (float)pct / 100.0f, .indeterminate = pct < 0,
+                                 .show_value = pct >= 0, .label = TP_UPDATE_ASSET);
+            }
+        }
+        cui_dialog_footer(ui) {
+            if (st == TP_UPD_AVAILABLE) {
+                if (cui_button(ui, "稍后")) a->update_dlg = false;
+                if (cui_button(ui, "下载并更新", .variant = CUI_BUTTON_PRIMARY)) tp_update_download(a);
+            } else if (st == TP_UPD_READY) {
+                if (cui_button(ui, "稍后")) a->update_dlg = false;
+                if (cui_button(ui, "立即更新", .variant = CUI_BUTTON_PRIMARY)) tp_update_apply(a);
+            } else if (st == TP_UPD_FAILED) {
+                if (cui_button(ui, "关闭")) a->update_dlg = false;
+                if (cui_button(ui, "重试", .variant = CUI_BUTTON_PRIMARY)) tp_update_check(a, true);
+            } else if (st == TP_UPD_LATEST) {
+                if (cui_button(ui, "知道了", .variant = CUI_BUTTON_PRIMARY)) a->update_dlg = false;
+            } else if (cui_button(ui, "取消")) {
+                a->update_dlg = false;
+            }
+        }
+    }
+}
+
 static void confirm_dialog(cui_ctx *ui, tp_app *a) {
     /* 回收站里删 = 永久删除，措辞与行为都不同 */
     if (a->pending_purge) {
@@ -807,6 +908,9 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                         a->confirm_empty = true;
                 }
             }
+            if (cui_icon_button(ui, CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM,
+                                .tooltip = "检查更新（当前 v" TP_APP_VERSION "）"))
+                tp_update_check(a, true);
             if (cui_icon_button(ui, CUI_ICON_CIRCLE_HELP, .size = CUI_SIZE_SM,
                                 .tooltip = "快捷键", .shortcut = "F1"))
                 a->help_open = true;
@@ -823,6 +927,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     if (a->arc_new_open) new_category_dialog(ui, a);
     if (a->cat_dlg_open) category_dialog(ui, a);
     help_dialog(ui, a, false);
+    update_dialog(ui, a);
 
     if (a->editor_open && a->dirty && now - a->dirty_at > 0.5) tp_save_body(a);
     if (a->editor_was_open && !a->editor_open && a->dirty) tp_save_body(a);
@@ -899,6 +1004,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                     }
                     if (cui_menu_item(ui, "复制为图片", .icon = CUI_ICON_IMAGE))
                         a->export_request = true;
+                    if (cui_menu_item(ui, "检查更新", .icon = CUI_ICON_DOWNLOAD))
+                        tp_update_check(a, true);
                     if (cui_menu_item(ui, "便签列表", .icon = CUI_ICON_MENU)) {
                         tp_last_open_save(NULL);   /* 切到列表：下次启动也开列表 */
                         tp_focus_list_window();
@@ -908,6 +1015,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                         tp_delete_note(a, 0);
                         tp_close_window();
                     }
+                    cui_menu_separator(ui);
+                    cui_menu_label(ui, "Todo+ v" TP_APP_VERSION);
                 }
                 cui_menu_end(ui);
                 /* 钉住 = 窗口总在最上层（与列表里的“置顶”排序无关），存 front matter 的 ontop */
@@ -942,10 +1051,15 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                                                        .danger_line_count = over_n > 64 ? 64 : over_n,
                                                        .no_chrome = true, .rich = true,
                                                        .placeholder = "未定义标题",
-                                                       .image_base = a->notes);
+                                                       .image_base = a->notes8);
             if (r.changed && !sticker) {
                 a->dirty = true;
                 a->dirty_at = now;
+            }
+            /* 点内联图片：不移动光标，直接开大图查看器 */
+            if (r.clicked_image && r.clicked_image[0] && !sticker && !export_mode) {
+                snprintf(a->view_img, sizeof a->view_img, "%s", r.clicked_image);
+                a->view_open = true;
             }
             /* Ctrl+V：剪贴板里是图片（且无文本）就存成 assets/xxx.png 并插入引用 */
             if (r.focused && !sticker && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_V) &&
@@ -1050,6 +1164,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     }
 
     help_dialog(ui, a, true);
+    image_viewer_dialog(ui, a);
+    update_dialog(ui, a);
     /* 面板关掉后把焦点还给正文，接着能继续打 */
     if (help_was && !a->help_open) a->focus_editor = true;
     /* 透明度滑条松手（或菜单已关）才落盘，拖动时不会每帧写文件 */

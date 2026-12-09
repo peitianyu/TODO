@@ -1226,6 +1226,11 @@ CUI_API cui_texture cui_image_create(cui_ctx *ui, int w, int h, const void *rgba
 CUI_API void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride);
 CUI_API cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h);   /* UTF-8 path, PNG/JPEG via stb_image */
 CUI_API void cui_image_destroy(cui_ctx *ui, cui_texture tex);
+/* Decode an image file to RGBA pixels, top-down, w * 4 bytes a row, for the
+ * callers that edit the picture (rotate, crop) before uploading it with
+ * cui_image_create. Free the result with cui_image_free_pixels. */
+CUI_API unsigned char *cui_image_load_pixels(const char *path, int *w, int *h);
+CUI_API void cui_image_free_pixels(unsigned char *px);
 typedef struct cui_image_opts {
     int _;
     cui_size width, height;
@@ -1919,6 +1924,8 @@ typedef struct cui_code_editor_result {
     int line_count, length;    /* lines, and bytes of text */
     int bracket, bracket_match;   /* the bracket beside the caret and its partner, byte offsets, or -1 */
     int find_matches, find_index; /* with the find bar open: matches, and which one is selected (1 based, 0 none) */
+    const char *clicked_image;    /* rich mode: the ![](path) the pointer pressed this frame, relative to
+                                   * image_base (NULL: none); copy it if you keep it past the frame */
 } cui_code_editor_result;
 CUI_API cui_code_editor_result cui_code_editor_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_code_editor_opts *opts);
 /* On the editor's next frame: put the caret at a line and column (1 based),

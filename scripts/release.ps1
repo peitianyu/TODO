@@ -27,6 +27,13 @@ if ($rcVersion -ne $Version) {
 }
 if (-not (Test-Path $exe)) { throw "先跑 .\build-win.ps1 release" }
 
+# --- app.h 里的 TP_APP_VERSION 也要和它一致，运行时的「检查更新」靠它比版本 ---
+$h = Get-Content (Join-Path $root "src\app.h") -Raw
+if ($h -notmatch '#define\s+TP_APP_VERSION\s+"([\d.]+)"') { throw "app.h 里找不到 TP_APP_VERSION" }
+if ($Matches[1] -ne $Version) {
+    throw "app.h 的 TP_APP_VERSION 是 $($Matches[1])，和 -Version $Version 不一致；先改 app.h 再发布"
+}
+
 # --- 打包 ---
 Compress-Archive -Path $exe -DestinationPath $zip -Force
 Write-Host ("zip: {0}  {1} bytes" -f $zip, (Get-Item $zip).Length)

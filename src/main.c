@@ -27,6 +27,14 @@ static bool g_quit;             /* 托盘菜单「退出」：允许真的关窗
 #ifndef MOD_NOREPEAT
 #define MOD_NOREPEAT 0x4000
 #endif
+
+/* 更新要换掉 app.exe：给本程序的其它实例（可能常驻托盘）发这个消息，它们就真退出。
+ * RegisterWindowMessage 同一个字符串在系统范围内拿到同一个 id，所以两边各注各的也能对得上。 */
+static UINT quit_msg(void) {
+    static UINT id;
+    if (!id) id = RegisterWindowMessageA("TodoPlusQuit");
+    return id;
+}
 #endif
 
 /* CUI 内置字体不含中文与 ☐/☑，按顺序挂两份回退字体：中文用系统字体，符号用 DejaVu。 */
@@ -186,6 +194,12 @@ static void tray_menu(HWND h) {
 
 /* 拦截 WM_COPYDATA：别的实例来问「这条便签/列表是不是你」，是就自己跳到最前 */
 static LRESULT CALLBACK tp_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    /* 「要更新了，都退出」：常驻托盘的列表窗口也得让位，否则 exe 换不掉 */
+    if (msg == quit_msg()) {
+        g_quit = true;
+        PostMessageA(hwnd, WM_CLOSE, 0, 0);
+        return 0;
+    }
     /* 列表常驻托盘：关闭只是藏起来，真正退出走托盘菜单 */
     if (msg == WM_CLOSE && !g_watch_path[0] && g_tray_added && !g_quit) {
         ShowWindow(hwnd, SW_HIDE);
@@ -330,6 +344,22 @@ void tp_close_window(void) {
     if (g_self_hwnd) PostMessageA(g_self_hwnd, WM_CLOSE, 0, 0);
 }
 
+#ifdef _WIN32
+static BOOL CALLBACK quit_ours_proc(HWND h, LPARAM lp) {
+    if (GetPropA(h, "TodoPlusList") || GetPropA(h, "TodoPlusNote"))
+        PostMessageA(h, (UINT)lp, 0, 0);
+    return TRUE;
+}
+#endif
+
+/* 更新时用：让本程序所有窗口都退出（另开一个进程窗口也一起），而不是只收进托盘 */
+void tp_quit_all(void) {
+#ifdef _WIN32
+    EnumWindows(quit_ours_proc, (LPARAM)quit_msg());
+#endif
+    tp_close_window();
+}
+
 void tp_set_topmost(bool on) {
 #ifdef _WIN32
     if (g_self_hwnd)
@@ -445,6 +475,7 @@ int main(int argc, char **argv) {
     bool start_archive = false;
     bool start_trash = false;
     bool copy_png = false;
+    bool update_check = false;
     int click_x = -1, click_y = -1;
     int rclick_x = -1, rclick_y = -1;
 
@@ -462,12 +493,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--archive")) start_archive = true;
         else if (!strcmp(argv[i], "--trash")) start_trash = true;
         else if (!strcmp(argv[i], "--copy-png")) copy_png = true;
+        else if (!strcmp(argv[i], "--update-check")) update_check = true;
         else if (!strcmp(argv[i], "--dark")) dark = true;
         else if (!strcmp(argv[i], "--gpu")) gpu = true;
         else {
             fprintf(stderr, "用法: %s [--shot out.png] [--frames N] [--open N] [--caret L:C] [--hover N] "
                             "[--note PATH] [--click X:Y] [--rclick X:Y] [--archive] [--trash] [--copy-png] [--spawn N] "
-                            "[--focus-list] [--dark] [--gpu]\n",
+                            "[--focus-list] [--update-check] [--dark] [--gpu]\n",
                     argv[0]);
             return 2;
         }
@@ -476,7 +508,7 @@ int main(int argc, char **argv) {
     /* 不带参数启动：接着上次关掉的那个窗口——上次是便签就开那条便签，不再每次都开列表 */
     char last_note[TP_PATH_CAP];
     bool explicit_mode = note_path || shot || copy_png || focus_list || spawn_index >= 0 ||
-                         open_index >= 0 || start_archive || start_trash || hover_index >= 0;
+                         open_index >= 0 || start_archive || start_trash || hover_index >= 0 || update_check;
     bool resumed_last = false;
     if (!explicit_mode && tp_last_open_note(last_note, sizeof last_note)) {
         note_path = last_note;
@@ -534,6 +566,21 @@ int main(int argc, char **argv) {
         tp_open_note_window(&app, spawn_index);
         return 0;
     }
+
+#ifdef _WIN32
+    if (update_check) {   /* 自检：查一次 GitHub，有新版本就顺手下载，结果打出来（可配合 --shot 看弹框） */
+        tp_update_check(&app, true);
+        for (int i = 0; i < 200 && app.update_state == TP_UPD_CHECKING; i++) Sleep(100);
+        if (app.update_state == TP_UPD_AVAILABLE) {
+            tp_update_download(&app);
+            for (int i = 0; i < 600 && app.update_state == TP_UPD_DOWNLOADING; i++) Sleep(100);
+        }
+        fprintf(stderr, "update: state=%d ver=%s url=%s file=%s msg=%s\n",
+                app.update_state, app.update_ver, app.update_url, app.update_file, app.update_msg);
+        app.update_dlg = true;
+        app.update_seen = app.update_state;
+    }
+#endif
 
     /* 窗口位置记忆：列表与每条便签各存一份，key 不同，进程同时退出也不会互相覆盖 */
     char wkey[128];
@@ -610,7 +657,10 @@ int main(int argc, char **argv) {
     bool have_last_place = false;
     int frame_no = 0;
     bool export_pending = false;
+    /* 启动时后台看一眼有没有新版：一天一次，静默（只在发现新版时弹框） */
+    if (!shot && !copy_png) tp_update_auto(&app);
     while (cui_app_frame(win)) {
+        tp_update_poll(&app);   /* 网络线程出了结果 → 决定要不要摆到用户面前 */
         if (note_mode) {
             char t[240];
             snprintf(t, sizeof t, "%s%s", app.items[0].title[0] ? app.items[0].title : "便签",

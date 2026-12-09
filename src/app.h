@@ -19,6 +19,12 @@
 #define TP_NOTE_TAGS 8     /* 每条便签最多记几个标签 */
 #define TP_TAGS_MAX  24    /* 列表顶部最多显示几个标签 */
 
+/* 应用版本：改这里时同步 src/app.rc 的 FILEVERSION（scripts/release.ps1 核对两边） */
+#define TP_APP_VERSION "1.3.0"
+/* 检查更新走的仓库与 release 里的程序附件名 */
+#define TP_REPO_SLUG   "peitianyu/TODO"
+#define TP_UPDATE_ASSET "app.exe"
+
 /* 分类筛选：-1 全部，-2 未分类，0..cat_count-1 对应 cats[i]（归档）/
  * note_cats[i]（便签视图） */
 #define TP_CAT_ALL    (-1)
@@ -54,6 +60,9 @@ typedef struct {
 typedef struct {
     char root[TP_PATH_CAP];
     char notes[TP_PATH_CAP];
+    /* 同一个便签目录的 UTF-8 版：CUI 的图片解码按 UTF-8 认路径，
+     * 便签目录含中文时（分类子目录常带中文）不能直接用 notes 拼图片路径 */
+    char notes8[TP_PATH_CAP];
     char trash[TP_PATH_CAP];
     char archive[TP_PATH_CAP];
     int  view;                        /* TP_VIEW_NOTES / TP_VIEW_ARCHIVE / TP_VIEW_TRASH */
@@ -113,6 +122,13 @@ typedef struct {
     /* 完成任务时的用时提示：底栏显示 3 秒（不落盘） */
     char stat_text[64];
     double stat_at;
+    /* 点内联图片看大图：view_img 是 ![](path) 里的相对路径；纹理由查看器按需加载 */
+    bool view_open;
+    char view_img[TP_PATH_CAP];
+    cui_image_view view_state;        /* 缩放/拖动状态（换图时清零 = 适应窗口） */
+    cui_texture view_tex;
+    int  view_w, view_h;
+    char view_tex_path[TP_PATH_CAP];  /* view_tex 对应的绝对路径，换图才重载 */
     /* 快捷键面板：F1 或底栏 ? 打开；不落盘 */
     bool help_open;
     bool opacity_dirty;               /* 滑条还在拖：先只改窗口，松手再落盘 */
@@ -122,6 +138,18 @@ typedef struct {
     double undo_until;                /* 截止时刻（time(NULL) 的秒数） */
     int  force_hover;                 /* 截图/测试用：强制悬停某张卡片 */
     cui_rect card_rect[TP_MAX_NOTES]; /* 上一帧卡片矩形，用于悬停判定 */
+
+    /* 检查更新：网络线程写、界面每帧读；只在字/状态之间通信，不加锁 */
+    volatile int update_state;        /* TP_UPD_* */
+    volatile int update_progress;     /* 下载百分比 0..100，-1 = 还不知道 */
+    int  update_seen;                 /* 界面上次看到的状态，用来发现“刚出结果” */
+    bool update_manual;               /* 手动点的检查：已是最新/失败也要给个结果 */
+    bool update_dlg;                  /* 更新对话框开着 */
+    bool update_auto_done;            /* 本次运行已经做过后台检查 */
+    char update_ver[32];              /* 远端版本，如 1.4.0 */
+    char update_url[512];             /* TP_UPDATE_ASSET 的下载地址 */
+    char update_msg[160];             /* 失败原因 / 状态说明 */
+    char update_file[TP_PATH_CAP];    /* 已下载的新程序（待替换） */
 } tp_app;
 
 /* ---- store.c ---- */
@@ -197,6 +225,8 @@ bool tp_cycle_est(char *buf, size_t cap, int line_no, int *caret);
 bool tp_insert_text(char *buf, size_t cap, int pos, const char *text, int *caret);
 /* 便签图片：生成 assets/ 下的唯一路径（rel 给 Markdown 用，abs 给文件用） */
 bool tp_asset_path(tp_app *a, char *rel, size_t relcap, char *abs, size_t abscap);
+/* 应用内的路径是系统代码页字节，CUI 的图片解码按 UTF-8 认路径：交给它之前转一次 */
+void tp_path_utf8(const char *in, char *out, size_t cap);
 #ifdef _WIN32
 bool tp_clipboard_has_image(void);
 bool tp_clipboard_has_text(void);
@@ -206,6 +236,26 @@ bool tp_save_clipboard_image(const char *path);
 /* 把 RGBA 像素（自上而下）放进剪贴板，供粘贴分享 */
 bool tp_clipboard_set_rgba(const unsigned char *rgba, int w, int h);
 
+/* ---- update.c：查 GitHub release 并自替换（仅 Windows 真做事） ---- */
+enum {
+    TP_UPD_IDLE = 0,      /* 没在做事 */
+    TP_UPD_CHECKING,      /* 正在问 releases/latest */
+    TP_UPD_LATEST,        /* 已经是最新 */
+    TP_UPD_AVAILABLE,     /* 有新版本，update_url 可用 */
+    TP_UPD_DOWNLOADING,   /* 正在下载新程序 */
+    TP_UPD_READY,         /* 下载完，下次启动前会替换 */
+    TP_UPD_FAILED         /* 失败，原因在 update_msg */
+};
+/* 起线程检查最新 release；manual = 用户点出来的（结果一定看得见） */
+void tp_update_check(tp_app *a, bool manual);
+/* 启动时做一次后台检查：一天一次，静默，只有发现新版本才弹框 */
+void tp_update_auto(tp_app *a);
+/* 下载 update_url 到程序目录，完成后置 TP_UPD_READY */
+void tp_update_download(tp_app *a);
+/* 起一个替换脚本：等本进程退出→覆盖 app.exe→重新启动，然后关窗 */
+void tp_update_apply(tp_app *a);
+/* 每帧调用：状态变了就决定要不要把结果摆到用户面前 */
+void tp_update_poll(tp_app *a);
 const cui_color *tp_palette(void);
 const char *tp_color_name(int c);
 bool tp_note_matches(const tp_note *n, const char *q);
@@ -221,6 +271,8 @@ bool tp_window_placement_save(const char *root, const char *key, const cui_windo
 void tp_ui_list(cui_ctx *ui, tp_app *a);
 void tp_ui_note(cui_ctx *ui, tp_app *a);
 void tp_open_note_window(tp_app *a, int index);
+/* 真的退出：本程序所有窗口（含常驻托盘的列表）都关掉——更新要换 exe，不能只收进托盘 */
+void tp_quit_all(void);
 void tp_spawn_note_path(const char *path);
 void tp_close_window(void);
 void tp_set_topmost(bool on);

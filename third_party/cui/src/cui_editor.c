@@ -36,6 +36,9 @@ typedef struct {
     /* 内联图片行：![alt](path) 的纹理会话 */
     struct { char rel[192]; cui_texture tex; int w, h; bool fail; } img[16];
     int nimg;
+    /* 这一帧被点中的内联图片（相对路径）；结果里的 clicked_image 指过来 */
+    char click_rel[192];
+    bool img_press;             /* 按下时落在内联图片上：松开同一张图才算点开 */
 } cui__ed_state;
 
 /* One frame of editing: the caller's buffer and the line index. */
@@ -1160,6 +1163,25 @@ static int cui__ed_hit_line(cui__edf *f, int line, float x) {
     return pos;
 }
 
+/* 内联图片在编辑器里的矩形（当前的滚动位置）。不是图片行，或图没加载出来，返回 false */
+static bool cui__edf_image(cui__edf *f, int line, cui_rect *out, char *rel, size_t cap) {
+    cui__ed *E = f->E;
+    if (!f->o->rich || !f->o->image_base || line < 0 || !ed_line_image(E, line, rel, cap)) return false;
+    int iw = 0, ih = 0;
+    cui_texture tex = ed_image_tex(E->ui, E->st, f->o->image_base, rel, &iw, &ih);
+    if (!tex || iw <= 0 || ih <= 0) return false;
+    /* 与绘制同一套布局：最多占 CUI__ED_IMG_LINES-1 行高、code 宽减 8，等比缩 */
+    float lh = f->lh;
+    float maxh = (float)(CUI__ED_IMG_LINES - 1) * lh + lh * 0.85f;
+    float maxw = CUI_MAX(60.0f, CUI_MAX(0.0f, f->br.w - f->gutter) - 8.0f);
+    float dh = CUI_MIN(maxh, maxw * (float)ih / (float)iw);
+    float dw = dh * (float)iw / (float)ih;
+    float x = f->gx + CUI__ED_GAP - E->st->sx;
+    float y = f->br.y + CUI__ED_INSET + (float)((double)ed_visual_line(E, line, NULL) * lh - E->st->sy) + 2.0f;
+    *out = (cui_rect){ x, y, dw, dh };
+    return true;
+}
+
 /* 一次按下：点在滚动条上抓滑块，点在小沟里选中整行，点在正文里放光标 */
 static void cui__edf_press(cui__edf *f, int line, float col) {
     cui__ed *E = f->E;
@@ -1285,7 +1307,20 @@ static void cui__edf_pointer(cui__edf *f) {
     if (f->known) {
         int line = ed_text_line_at(E, ((double)ui->my - y0) / f->lh, NULL);
         float px = ui->mx - x0;
-        if (f->lr.hovered && ui->mpressed[0]) cui__edf_press(f, line, px);
+        /* 内联图片：悬停显示手形；按下不移动光标，在同一张图上松开才把相对路径交给应用放大看 */
+        cui_rect ir;
+        bool on_img = f->lr.hovered &&
+                      cui__edf_image(f, line, &ir, st->click_rel, sizeof st->click_rel) &&
+                      cui__rect_contains(ir, ui->mx, ui->my);
+        if (on_img) cui__set_cursor(ui, CUI_CURSOR_HAND);
+        if (f->lr.hovered && ui->mpressed[0]) {
+            st->img_press = on_img;
+            if (!on_img) cui__edf_press(f, line, px);
+        }
+        if (st->img_press && (ui->mreleased[0] || !ui->mdown[0])) {
+            if (ui->mreleased[0] && on_img) f->res->clicked_image = st->click_rel;
+            st->img_press = false;
+        }
         if (st->bar_drag && f->lr.active && ui->mdown[0]) cui__edf_bar_drag(f);
         if (st->drag && f->lr.active && ui->mdown[0] && !ui->mpressed[0]) cui__edf_drag_select(f);
     }

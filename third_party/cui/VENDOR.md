@@ -28,6 +28,8 @@
    - 新增 `cui_code_editor_opts.bg`、`.no_chrome`、`.rich`、`image_base` 的实现
      （`cui__md_scan`、`cui__ed_rich_line`、`ed_visual_line`／`ed_text_line_at`）。
    - 新增 `.danger_lines`、`.danger_line_count`：按 1 基行号把整行画成危险色（超时任务行标红）。
+   - 富文本的内联图片可点：`cui_code_editor_result.clicked_image` 返回这一帧被按下的
+     图片相对路径（悬停显示手形光标，按下不像点正文那样移动光标），应用据此放大看大图。
 2. `src/cui_core.c`、`src/cui_widgets.c`
    - 只能横向滚的窄条（分类/标签 chips）：无纵向溢出时普通滚轮直接横向滚（不必 Shift）。
 2. `include/cui/cui.h`
