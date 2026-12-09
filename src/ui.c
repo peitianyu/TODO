@@ -260,10 +260,12 @@ void tp_ui_image(cui_ctx *ui, tp_app *a) {
                       .title = a->image_name[0] ? a->image_name : "图片",
                       .no_border = true, .no_window_buttons = true) {
             cui_spacer(ui);
-            if (cui_icon_button(ui, CUI_ICON_ROTATE_CCW, .size = CUI_SIZE_SM,
+            /* 一对镜像的转向箭头：图标集里只有 ROTATE_CCW 一个真·旋转图标，
+             * 用它配 REFRESH_CW（双箭头环）形状对不上，所以两个方向都用弧箭头 */
+            if (cui_icon_button(ui, CUI_ICON_UNDO_2, .size = CUI_SIZE_SM,
                                 .tooltip = "向左转 90°（Shift+R）"))
                 tp_image_rotate(ui, a, -1);
-            if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
+            if (cui_icon_button(ui, CUI_ICON_REDO_2, .size = CUI_SIZE_SM,
                                 .tooltip = "向右转 90°（R）"))
                 tp_image_rotate(ui, a, 1);
             /* 钉住 = 窗口总在最上层（和图上的便签一样，设置跟着窗口记下来） */
