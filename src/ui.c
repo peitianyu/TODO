@@ -942,7 +942,8 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                                                        .danger_line_count = over_n > 64 ? 64 : over_n,
                                                        .no_chrome = true, .rich = true,
                                                        .placeholder = "未定义标题",
-                                                       .image_base = a->notes);
+                                                       /* stb_image 按 UTF-8 解释路径，必须给 UTF-8 的目录 */
+                                                       .image_base = a->notes_u8[0] ? a->notes_u8 : a->notes);
             if (r.changed && !sticker) {
                 a->dirty = true;
                 a->dirty_at = now;
