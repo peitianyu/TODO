@@ -246,37 +246,48 @@ static void help_dialog(cui_ctx *ui, tp_app *a, bool for_note) {
     }
 }
 
-/* 点便签里的内联图片：开一个大图查看器（滚轮缩放、拖动平移、双击 100%/适应） */
-static void image_viewer_dialog(cui_ctx *ui, tp_app *a) {
-    if (!a->view_open || a->export_mode || a->help_open) return;
-    if (!a->view_img[0]) { a->view_open = false; return; }
-    char abs[TP_PATH_CAP];
-    if (a->view_img[0] == '/' || (a->view_img[0] && a->view_img[1] == ':'))
-        snprintf(abs, sizeof abs, "%s", a->view_img);
-    else   /* CUI 按 UTF-8 认路径：基目录用转好的那份，中文目录才不会“图片没有找到” */
-        snprintf(abs, sizeof abs, "%.400s/%s", a->notes8, a->view_img);
-    if (strcmp(abs, a->view_tex_path) != 0) {   /* 换了一张图：重载纹理，缩放回到“适应窗口” */
-        if (a->view_tex) cui_image_destroy(ui, a->view_tex);
-        a->view_tex = cui_image_load(ui, abs, &a->view_w, &a->view_h);
-        snprintf(a->view_tex_path, sizeof a->view_tex_path, "%s", abs);
-        memset(&a->view_state, 0, sizeof a->view_state);
+/* 图片窗口（独立进程）：标题栏放旋转与关闭，正文是查看器（滚轮缩放、拖动、双击适应） */
+void tp_ui_image(cui_ctx *ui, tp_app *a) {
+    if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
+        tp_close_window();
+        return;
     }
-    /* 窗口有多高，查看器就给多高：留出标题栏和边框 */
-    cui_vec2 vp = cui_viewport_size(ui);
-    float w = vp.x - 60; if (w < 240) w = 240;
-    float h = vp.y - 130; if (h < 180) h = 180;
-    cui_dialog(ui, "图片", &a->view_open, .width = w, .draggable = true) {
-        if (a->view_tex)
-            cui_image_viewer(ui, "note-image", a->view_tex, a->view_w, a->view_h, &a->view_state,
-                             .width = CUI_FILL, .height = CUI_PX(h), .checkerboard = true);
-        else
-            cui_text(ui, "图片没有找到", .size = 12, .color = CUI_COLOR_DANGER);
-    }
-    if (!a->view_open) {   /* 关掉就放掉纹理：下次点开一张图再加载 */
-        if (a->view_tex) cui_image_destroy(ui, a->view_tex);
-        a->view_tex = 0;
-        a->view_tex_path[0] = 0;
-        a->view_img[0] = 0;
+    if (cui_shortcut(ui, CUI_MOD_SHIFT, CUI_KEY_R)) tp_image_rotate(ui, a, -1);
+    else if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_R)) tp_image_rotate(ui, a, 1);
+
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
+        cui_title_bar(ui, "image-title", .icon = CUI_ICON_IMAGE,
+                      .title = a->image_name[0] ? a->image_name : "图片",
+                      .no_border = true, .no_window_buttons = true) {
+            cui_spacer(ui);
+            if (cui_icon_button(ui, CUI_ICON_ROTATE_CCW, .size = CUI_SIZE_SM,
+                                .tooltip = "向左转 90°（Shift+R）"))
+                tp_image_rotate(ui, a, -1);
+            if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
+                                .tooltip = "向右转 90°（R）"))
+                tp_image_rotate(ui, a, 1);
+            /* 钉住 = 窗口总在最上层（和图上的便签一样，设置跟着窗口记下来） */
+            if (cui_icon_button(ui, CUI_ICON_MAP_PIN, .size = CUI_SIZE_SM,
+                                .variant = a->image_ontop ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
+                                .tooltip = a->image_ontop ? "取消钉住" : "钉住（窗口总在最上层）")) {
+                bool on = !a->image_ontop;
+                a->image_ontop = on;
+                tp_set_topmost(on);
+                tp_image_ontop_save(a->root, on);
+            }
+            if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "关闭"))
+                tp_close_window();
+        }
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8) {
+            if (a->img_tex) {
+                int w = a->img_rot ? a->img_rot_w : a->img_w;
+                int h = a->img_rot ? a->img_rot_h : a->img_h;
+                cui_image_viewer(ui, "image-view", a->img_tex, w, h, &a->img_view,
+                                 .width = CUI_FILL, .height = CUI_FILL, .checkerboard = true);
+            } else {
+                cui_text(ui, "图片打不开", .size = 12, .color = CUI_COLOR_DANGER);
+            }
+        }
     }
 }
 
@@ -1056,11 +1067,9 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                 a->dirty = true;
                 a->dirty_at = now;
             }
-            /* 点内联图片：不移动光标，直接开大图查看器 */
-            if (r.clicked_image && r.clicked_image[0] && !sticker && !export_mode) {
-                snprintf(a->view_img, sizeof a->view_img, "%s", r.clicked_image);
-                a->view_open = true;
-            }
+            /* 点内联图片：不移动光标，另开一个窗口看大图 */
+            if (r.clicked_image && r.clicked_image[0] && !sticker && !export_mode)
+                tp_open_image_window(a, r.clicked_image);
             /* Ctrl+V：剪贴板里是图片（且无文本）就存成 assets/xxx.png 并插入引用 */
             if (r.focused && !sticker && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_V) &&
                 !tp_clipboard_has_text() && tp_clipboard_has_image()) {
@@ -1164,7 +1173,6 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
     }
 
     help_dialog(ui, a, true);
-    image_viewer_dialog(ui, a);
     update_dialog(ui, a);
     /* 面板关掉后把焦点还给正文，接着能继续打 */
     if (help_was && !a->help_open) a->focus_editor = true;

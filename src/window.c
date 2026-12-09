@@ -82,6 +82,33 @@ bool tp_window_placement_load(const char *root, const char *key, cui_window_plac
     return true;
 }
 
+/* 图片窗口的「钉住」：单独一份状态，跟着窗口 key 走不划算（图片窗口共用一个 key） */
+bool tp_image_ontop_load(const char *root) {
+    if (!root || !root[0]) return false;
+    char path[TP_PATH_CAP];
+    snprintf(path, sizeof path, "%.400s/state/image.ini", root);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    int v = 0;
+    char line[64];
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "ontop=%d", &v) == 1) break;
+    fclose(f);
+    return v != 0;
+}
+
+void tp_image_ontop_save(const char *root, bool on) {
+    if (!root || !root[0]) return;
+    char dir[TP_PATH_CAP], path[TP_PATH_CAP];
+    snprintf(dir, sizeof dir, "%.400s/state", root);
+    tp_ensure_dir(dir);
+    snprintf(path, sizeof path, "%.400s/state/image.ini", root);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "ontop=%d\n", on ? 1 : 0);
+    fclose(f);
+}
+
 bool tp_window_placement_save(const char *root, const char *key, const cui_window_placement *p) {
     if (!root || !root[0] || !key || !p) return false;
     if (p->width < 100 || p->height < 100) return false;   /* 异常值不落盘 */

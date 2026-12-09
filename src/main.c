@@ -274,10 +274,10 @@ static LRESULT CALLBACK tp_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                           : DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-static void hook_window(HWND hwnd, const char *watch) {
+static void hook_window(HWND hwnd, const char *watch, const char *prop) {
     snprintf(g_watch_path, sizeof g_watch_path, "%s", watch ? watch : "");
     if (!hwnd) return;
-    SetPropA(hwnd, watch && watch[0] ? "TodoPlusNote" : "TodoPlusList", (HANDLE)1);
+    SetPropA(hwnd, prop, (HANDLE)1);
     g_prev_wndproc = (WNDPROC)SetWindowLongPtrA(hwnd, GWLP_WNDPROC, (LONG_PTR)tp_wnd_proc);
 }
 
@@ -346,7 +346,7 @@ void tp_close_window(void) {
 
 #ifdef _WIN32
 static BOOL CALLBACK quit_ours_proc(HWND h, LPARAM lp) {
-    if (GetPropA(h, "TodoPlusList") || GetPropA(h, "TodoPlusNote"))
+    if (GetPropA(h, "TodoPlusList") || GetPropA(h, "TodoPlusNote") || GetPropA(h, "TodoPlusImage"))
         PostMessageA(h, (UINT)lp, 0, 0);
     return TRUE;
 }
@@ -440,6 +440,71 @@ void tp_spawn_note_path(const char *path) {
 #endif
 }
 
+/* 点便签里的内联图片：另开一个进程窗口看这张图（可以缩放、拖动、旋转，
+ * 不挤在便签窗口里，也能拖到另一块屏幕） */
+void tp_open_image_window(tp_app *a, const char *rel) {
+#ifdef _WIN32
+    if (!rel || !rel[0]) return;
+    char abs8[TP_PATH_CAP], ansi[TP_PATH_CAP], exe[MAX_PATH], cmd[2048];
+    if (rel[0] == '/' || (rel[0] && rel[1] == ':'))
+        snprintf(abs8, sizeof abs8, "%s", rel);
+    else
+        snprintf(abs8, sizeof abs8, "%.400s/%s", a->notes8, rel);
+    tp_path_ansi(abs8, ansi, sizeof ansi);    /* 子进程按系统代码页收命令行参数 */
+    if (!GetModuleFileNameA(NULL, exe, sizeof exe)) return;
+    snprintf(cmd, sizeof cmd, "\"%s\" --image \"%s\"", exe, ansi);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    (void)a;
+    (void)rel;
+#endif
+}
+
+/* 旋转 90°：渲染器只画轴对齐的四边形，所以把像素重排到新缓冲再换纹理。
+ * 转回 0° 时丢掉副本，直接用原图。 */
+void tp_image_rotate(cui_ctx *ui, tp_app *a, int dir) {
+    if (!a || !a->img_px) return;
+    const unsigned char *cur = a->img_rot_px ? a->img_rot_px : a->img_px;
+    int cw = a->img_rot_px ? a->img_rot_w : a->img_w;
+    int ch = a->img_rot_px ? a->img_rot_h : a->img_h;
+    int nw = ch, nh = cw;                     /* 转 90° 宽高互换 */
+    unsigned char *dst = (unsigned char *)malloc((size_t)nw * (size_t)nh * 4);
+    if (!dst) return;
+    for (int y = 0; y < ch; y++) {
+        const unsigned char *row = cur + (size_t)y * (size_t)cw * 4;
+        for (int x = 0; x < cw; x++) {
+            /* 顺时针：(x,y) → (nw-1-y, x)；逆时针：(x,y) → (y, nh-1-x) */
+            size_t di = dir > 0 ? ((size_t)x * (size_t)nw + (size_t)(nw - 1 - y)) * 4
+                                : ((size_t)(nh - 1 - x) * (size_t)nw + (size_t)y) * 4;
+            memcpy(dst + di, row + (size_t)x * 4, 4);
+        }
+    }
+    free(a->img_rot_px);
+    a->img_rot_px = NULL;
+    a->img_rot = (a->img_rot + (dir > 0 ? 1 : 3)) & 3;
+    if (a->img_rot == 0) {                    /* 转回原样：丢掉副本 */
+        free(dst);
+        nw = a->img_w;
+        nh = a->img_h;
+        if (a->img_tex) cui_image_destroy(ui, a->img_tex);
+        a->img_tex = cui_image_create(ui, nw, nh, a->img_px);
+    } else {
+        a->img_rot_px = dst;
+        a->img_rot_w = nw;
+        a->img_rot_h = nh;
+        if (a->img_tex) cui_image_destroy(ui, a->img_tex);
+        a->img_tex = cui_image_create(ui, nw, nh, dst);
+    }
+    memset(&a->img_view, 0, sizeof a->img_view);   /* 换了方向：回到「适应窗口」 */
+}
+
 void tp_open_note_window(tp_app *a, int index) {
     if (!a || index < 0 || index >= a->count) return;
 #ifdef _WIN32
@@ -465,6 +530,7 @@ static bool copy_window_image(cui_app *win, cui_ctx *ui) {
 int main(int argc, char **argv) {
     const char *shot = NULL;
     const char *note_path = NULL;
+    const char *image_path = NULL;
     int frames = 60;
     int open_index = -1;
     int caret_line = 0, caret_col = 1;
@@ -485,6 +551,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--open") && i + 1 < argc) open_index = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--caret") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &caret_line, &caret_col);
         else if (!strcmp(argv[i], "--note") && i + 1 < argc) note_path = argv[++i];
+        else if (!strcmp(argv[i], "--image") && i + 1 < argc) image_path = argv[++i];
         else if (!strcmp(argv[i], "--hover") && i + 1 < argc) hover_index = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--spawn") && i + 1 < argc) spawn_index = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--focus-list")) focus_list = true;
@@ -498,8 +565,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--gpu")) gpu = true;
         else {
             fprintf(stderr, "用法: %s [--shot out.png] [--frames N] [--open N] [--caret L:C] [--hover N] "
-                            "[--note PATH] [--click X:Y] [--rclick X:Y] [--archive] [--trash] [--copy-png] [--spawn N] "
-                            "[--focus-list] [--update-check] [--dark] [--gpu]\n",
+                            "[--note PATH] [--image PATH] [--click X:Y] [--rclick X:Y] [--archive] [--trash] "
+                            "[--copy-png] [--spawn N] [--focus-list] [--update-check] [--dark] [--gpu]\n",
                     argv[0]);
             return 2;
         }
@@ -507,7 +574,7 @@ int main(int argc, char **argv) {
 
     /* 不带参数启动：接着上次关掉的那个窗口——上次是便签就开那条便签，不再每次都开列表 */
     char last_note[TP_PATH_CAP];
-    bool explicit_mode = note_path || shot || copy_png || focus_list || spawn_index >= 0 ||
+    bool explicit_mode = note_path || image_path || shot || copy_png || focus_list || spawn_index >= 0 ||
                          open_index >= 0 || start_archive || start_trash || hover_index >= 0 || update_check;
     bool resumed_last = false;
     if (!explicit_mode && tp_last_open_note(last_note, sizeof last_note)) {
@@ -517,7 +584,23 @@ int main(int argc, char **argv) {
 
     static tp_app app;
     bool note_mode = note_path != NULL;
-    if (note_mode) {
+    bool image_mode = image_path != NULL;
+    if (image_mode) {
+        /* 图片窗口：只要目录（窗口位置记忆），不扫便签，也不抢列表的单实例锁 */
+        if (!tp_store_paths(&app)) {
+            fputs("无法初始化数据目录（HOME / USERPROFILE / TODOPLUS_DIR）\n", stderr);
+            return 1;
+        }
+        app.image_mode = true;
+        tp_path_utf8(image_path, app.image_path, sizeof app.image_path);
+        const char *i1 = strrchr(image_path, '/');
+        const char *i2 = strrchr(image_path, '\\');
+        const char *ibase = i1 > i2 ? i1 : i2;
+        char name8[128];
+        tp_path_utf8(ibase ? ibase + 1 : image_path, name8, sizeof name8);
+        snprintf(app.image_name, sizeof app.image_name, "%s", name8);
+        app.image_ontop = tp_image_ontop_load(app.root);   /* 上次钉住就还钉住 */
+    } else if (note_mode) {
 #ifdef _WIN32
         /* 同一条便签重复打开：把已有窗口调到最前面，不弹错误框，也不开第二个 */
         if (!shot && !note_lock_acquire(note_path)) {
@@ -537,7 +620,7 @@ int main(int argc, char **argv) {
             tp_last_open_save(note_path);   /* 记住这条便签，下次接着开 */
         }
     }
-    if (!note_mode) {
+    if (!note_mode && !image_mode) {
 #ifdef _WIN32
         /* 列表也只开一个：再次启动 exe 就把旧窗口提到前面，免得两个进程抢同一个 notes 目录 */
         if (!shot && spawn_index < 0 && !list_lock_acquire()) {
@@ -584,7 +667,9 @@ int main(int argc, char **argv) {
 
     /* 窗口位置记忆：列表与每条便签各存一份，key 不同，进程同时退出也不会互相覆盖 */
     char wkey[128];
-    if (note_mode) {
+    if (image_mode) {
+        snprintf(wkey, sizeof wkey, "image");          /* 图片窗口共一份 */
+    } else if (note_mode) {
         const char *s1 = strrchr(note_path, '/');
         const char *s2 = strrchr(note_path, '\\');
         const char *base = s1 > s2 ? s1 : s2;
@@ -596,9 +681,10 @@ int main(int argc, char **argv) {
     bool have_place = !shot && tp_window_placement_load(app.root, wkey, &place);
 
     cui_app *win = cui_app_create(&(cui_app_desc){
-        .title = note_mode && app.items[0].title[0] ? app.items[0].title : "便签",
-        .width = note_mode ? 380 : 420,
-        .height = note_mode ? 420 : 700,
+        .title = image_mode ? (app.image_name[0] ? app.image_name : "图片")
+                            : (note_mode && app.items[0].title[0] ? app.items[0].title : "便签"),
+        .width = image_mode ? 900 : note_mode ? 380 : 420,
+        .height = image_mode ? 680 : note_mode ? 420 : 700,
         .placement = have_place ? &place : NULL,
         .custom_title_bar = true,
         .hidden = shot != NULL || copy_png,
@@ -616,6 +702,13 @@ int main(int argc, char **argv) {
     cui_ctx *ui = cui_app_ui(win);
     load_fonts(ui);
 
+    if (image_mode && app.image_path[0]) {
+        /* 像素留一份：旋转是重排像素后重建纹理（渲染器只画轴对齐的四边形） */
+        app.img_px = cui_image_load_pixels(app.image_path, &app.img_w, &app.img_h);
+        if (app.img_px)
+            app.img_tex = cui_image_create(ui, app.img_w, app.img_h, app.img_px);
+    }
+
 #ifdef _WIN32
     g_self_hwnd = (HWND)cui_app_native_window(win);
     if (g_self_hwnd) {
@@ -628,13 +721,16 @@ int main(int argc, char **argv) {
         if (ico_sm) SendMessageA(g_self_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)ico_sm);
         g_tray_icon = ico;
     }
-    if (!note_mode) {
+    if (image_mode) {
+        hook_window(g_self_hwnd, image_path, "TodoPlusImage");
+        if (app.image_ontop) tp_set_topmost(true);   /* 上次钉住的图片窗口，开窗就总在最上层 */
+    } else if (!note_mode) {
         HWND hwnd = g_self_hwnd;
-        if (hwnd) hook_window(hwnd, "");
+        if (hwnd) hook_window(hwnd, "", "TodoPlusList");
     } else if (app.ontop) {
         tp_set_topmost(true);   /* 上次钉住的便签窗口，开窗就总在最上层 */
     }
-    if (note_mode) hook_window(g_self_hwnd, note_path);
+    if (note_mode) hook_window(g_self_hwnd, note_path, "TodoPlusNote");
     if (note_mode && app.items[0].sticker) tp_apply_sticker(true);   /* 上次是贴纸，开窗就贴上 */
     if (note_mode) tp_apply_opacity(app.items[0].opacity);           /* 上次的透明度 */
     if (!note_mode && !shot && g_self_hwnd) {
@@ -661,7 +757,9 @@ int main(int argc, char **argv) {
     if (!shot && !copy_png) tp_update_auto(&app);
     while (cui_app_frame(win)) {
         tp_update_poll(&app);   /* 网络线程出了结果 → 决定要不要摆到用户面前 */
-        if (note_mode) {
+        if (image_mode) {
+            tp_ui_image(ui, &app);
+        } else if (note_mode) {
             char t[240];
             snprintf(t, sizeof t, "%s%s", app.items[0].title[0] ? app.items[0].title : "便签",
                      app.dirty ? " \xE2\x80\xA2" : "");
@@ -724,6 +822,13 @@ int main(int argc, char **argv) {
 
     /* 关窗时兜底保存 */
     if (app.dirty) tp_save_body(&app);
+
+    /* 图片窗口：放掉像素与纹理 */
+    if (image_mode) {
+        if (app.img_tex) cui_image_destroy(ui, app.img_tex);
+        cui_image_free_pixels(app.img_px);
+        free(app.img_rot_px);
+    }
 
     /* 列表进程退出：注销热键、拿掉托盘图标 */
 #ifdef _WIN32

@@ -122,13 +122,18 @@ typedef struct {
     /* 完成任务时的用时提示：底栏显示 3 秒（不落盘） */
     char stat_text[64];
     double stat_at;
-    /* 点内联图片看大图：view_img 是 ![](path) 里的相对路径；纹理由查看器按需加载 */
-    bool view_open;
-    char view_img[TP_PATH_CAP];
-    cui_image_view view_state;        /* 缩放/拖动状态（换图时清零 = 适应窗口） */
-    cui_texture view_tex;
-    int  view_w, view_h;
-    char view_tex_path[TP_PATH_CAP];  /* view_tex 对应的绝对路径，换图才重载 */
+    /* 图片窗口（点便签里的内联图片另开一个进程）：像素存下来才能旋转 */
+    bool image_mode;                  /* 本进程是图片查看窗口（--image） */
+    char image_path[TP_PATH_CAP];     /* 图片绝对路径（UTF-8，CUI 读文件用） */
+    char image_name[128];             /* 标题：文件名 */
+    unsigned char *img_px;            /* 原图像素（RGBA，自上而下） */
+    int  img_w, img_h;
+    unsigned char *img_rot_px;        /* 旋转后的副本（img_rot != 0 时有效） */
+    int  img_rot_w, img_rot_h;
+    int  img_rot;                     /* 转了几个 90°（0..3） */
+    cui_texture img_tex;              /* 当前显示用的纹理（像素改了就重建） */
+    cui_image_view img_view;          /* 缩放/平移（旋转后清零 = 适应窗口） */
+    bool image_ontop;                 /* 图片窗口钉住（总在最上层，存 state/image.ini） */
     /* 快捷键面板：F1 或底栏 ? 打开；不落盘 */
     bool help_open;
     bool opacity_dirty;               /* 滑条还在拖：先只改窗口，松手再落盘 */
@@ -154,6 +159,8 @@ typedef struct {
 
 /* ---- store.c ---- */
 bool tp_store_init(tp_app *a);
+/* 只准备目录（root / notes / trash / archive 与 UTF-8 版便签目录），不扫便签 */
+bool tp_store_paths(tp_app *a);
 /* 逐级创建目录（支持多级路径）并确认最终目录存在 */
 bool tp_ensure_dir(const char *path);
 void tp_store_reload(tp_app *a);
@@ -227,6 +234,8 @@ bool tp_insert_text(char *buf, size_t cap, int pos, const char *text, int *caret
 bool tp_asset_path(tp_app *a, char *rel, size_t relcap, char *abs, size_t abscap);
 /* 应用内的路径是系统代码页字节，CUI 的图片解码按 UTF-8 认路径：交给它之前转一次 */
 void tp_path_utf8(const char *in, char *out, size_t cap);
+/* 反过来：子进程的命令行（CreateProcessA + CRT）按系统代码页收参数 */
+void tp_path_ansi(const char *in, char *out, size_t cap);
 #ifdef _WIN32
 bool tp_clipboard_has_image(void);
 bool tp_clipboard_has_text(void);
@@ -266,11 +275,19 @@ void tp_format_date(long long mtime, char *out, size_t cap);
 /* 窗口位置/大小记忆：<root>/state/windows/<key>.ini，每个窗口一份，不进便签 md */
 bool tp_window_placement_load(const char *root, const char *key, cui_window_placement *out);
 bool tp_window_placement_save(const char *root, const char *key, const cui_window_placement *p);
+/* 图片窗口的「钉住」（总在最上层）：<root>/state/image.ini，不进便签 */
+bool tp_image_ontop_load(const char *root);
+void tp_image_ontop_save(const char *root, bool on);
 
 /* ---- ui.c ---- */
 void tp_ui_list(cui_ctx *ui, tp_app *a);
 void tp_ui_note(cui_ctx *ui, tp_app *a);
+void tp_ui_image(cui_ctx *ui, tp_app *a);
 void tp_open_note_window(tp_app *a, int index);
+/* 另开一个进程窗口看这张图（rel 是 Markdown 里的相对路径） */
+void tp_open_image_window(tp_app *a, const char *rel);
+/* 顺时针（dir > 0）/ 逆时针转 90°：重排像素再换纹理 */
+void tp_image_rotate(cui_ctx *ui, tp_app *a, int dir);
 /* 真的退出：本程序所有窗口（含常驻托盘的列表）都关掉——更新要换 exe，不能只收进托盘 */
 void tp_quit_all(void);
 void tp_spawn_note_path(const char *path);

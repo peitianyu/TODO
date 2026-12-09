@@ -855,15 +855,22 @@ void tp_path_utf8(const char *in, char *out, size_t cap) {
     snprintf(out, cap, "%s", in);
 }
 
-bool tp_store_init(tp_app *a) {
-    memset(a, 0, sizeof *a);
-    a->selected = -1;
-    a->editor_index = -1;
-    a->cat_filter = TP_CAT_ALL;
-    a->ctx_index = -1;
-    a->act_kind = TP_ACT_NONE;
-    a->arc_target_name[0] = 0;
+/* 反过来：给子进程用。CreateProcessA 与 CRT 都按系统代码页收命令行参数，
+ * 而 Markdown 里的图片路径是 UTF-8，直接传过去会变成乱码路径。 */
+void tp_path_ansi(const char *in, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    if (!in) { out[0] = 0; return; }
+#ifdef _WIN32
+    wchar_t w[TP_PATH_CAP];
+    int wn = MultiByteToWideChar(CP_UTF8, 0, in, -1, w, (int)(sizeof w / sizeof w[0]));
+    if (wn > 0 && WideCharToMultiByte(CP_ACP, 0, w, -1, out, (int)cap, NULL, NULL) > 0) return;
+#endif
+    snprintf(out, cap, "%.*s", (int)cap - 1, in);
+}
 
+/* 只准备目录（图片窗口这种不需要便签数据的形态用）：root、notes/trash/archive
+ * 与 UTF-8 版便签目录（窗口位置记忆、图片路径都靠它们）。 */
+bool tp_store_paths(tp_app *a) {
     const char *env = getenv("TODOPLUS_DIR");
     if (env && env[0]) {
         snprintf(a->root, sizeof a->root, "%s", env);
@@ -879,8 +886,20 @@ bool tp_store_init(tp_app *a) {
     snprintf(a->trash, sizeof a->trash, "%.480s/trash", a->root);
     snprintf(a->archive, sizeof a->archive, "%.480s/archive", a->notes);
 
-    if (!tp_ensure_dir(a->root) || !tp_ensure_dir(a->notes) || !tp_ensure_dir(a->trash) ||
-        !tp_ensure_dir(a->archive)) return false;
+    return tp_ensure_dir(a->root) && tp_ensure_dir(a->notes) && tp_ensure_dir(a->trash) &&
+           tp_ensure_dir(a->archive);
+}
+
+bool tp_store_init(tp_app *a) {
+    memset(a, 0, sizeof *a);
+    a->selected = -1;
+    a->editor_index = -1;
+    a->cat_filter = TP_CAT_ALL;
+    a->ctx_index = -1;
+    a->act_kind = TP_ACT_NONE;
+    a->arc_target_name[0] = 0;
+
+    if (!tp_store_paths(a)) return false;
 
     tp_store_reload(a);
     return true;
