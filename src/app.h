@@ -20,7 +20,7 @@
 #define TP_TAGS_MAX  24    /* 列表顶部最多显示几个标签 */
 
 /* 应用版本：改这里时同步 src/app.rc 的 FILEVERSION（scripts/release.ps1 核对两边） */
-#define TP_APP_VERSION "1.3.0"
+#define TP_APP_VERSION "1.4.0"
 /* 检查更新走的仓库与 release 里的程序附件名 */
 #define TP_REPO_SLUG   "peitianyu/TODO"
 #define TP_UPDATE_ASSET "app.exe"
