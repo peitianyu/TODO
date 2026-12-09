@@ -54,6 +54,9 @@ typedef struct {
 typedef struct {
     char root[TP_PATH_CAP];
     char notes[TP_PATH_CAP];
+    /* notes 的 UTF-8 版本：CUI 的图片加载（stb_image）只认 UTF-8 路径，而
+     * Windows 上 notes 是系统 ANSI（GBK）字节，直接传给图片加载会找不到文件 */
+    char notes_u8[TP_PATH_CAP];
     char trash[TP_PATH_CAP];
     char archive[TP_PATH_CAP];
     int  view;                        /* TP_VIEW_NOTES / TP_VIEW_ARCHIVE / TP_VIEW_TRASH */

@@ -633,6 +633,22 @@ static void name_from_utf8(const char *in, char *out, size_t cap) {
     out[n] = 0;
 }
 
+/* 路径（系统 ANSI）→ UTF-8。CUI 的 stb_image 在 Windows 上按 UTF-8 解释
+ * 文件名，所以给图片加载的 base 必须是 UTF-8，否则中文目录下的图片打不开。
+ * 输入本来就是合法 UTF-8 时（Linux、或调用方给的就是 UTF-8）原样返回。 */
+static void path_to_utf8(const char *in, char *out, size_t cap) {
+    if (!in || cap == 0) return;
+#ifdef _WIN32
+    int already = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, in, -1, NULL, 0);
+    if (already <= 0) {
+        wchar_t w[TP_PATH_CAP];
+        if (MultiByteToWideChar(CP_ACP, 0, in, -1, w, TP_PATH_CAP) > 0 &&
+            WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0) return;
+    }
+#endif
+    snprintf(out, cap, "%s", in);
+}
+
 /* 读目录里的子目录名 */
 static void scan_subdirs(tp_app *a) {
     a->cat_count = 0;
@@ -861,6 +877,7 @@ bool tp_store_init(tp_app *a) {
     }
     /* 便签放在 root 下的 notes/（默认 root 就是执行文件所在目录） */
     snprintf(a->notes, sizeof a->notes, "%.480s/notes", a->root);
+    path_to_utf8(a->notes, a->notes_u8, sizeof a->notes_u8);
     snprintf(a->trash, sizeof a->trash, "%.480s/trash", a->root);
     snprintf(a->archive, sizeof a->archive, "%.480s/archive", a->notes);
 
@@ -929,6 +946,7 @@ bool tp_open_single(tp_app *a, const char *path) {
         char *slash = s1 > s2 ? s1 : s2;
         if (slash) *slash = 0;
     }
+    path_to_utf8(a->notes, a->notes_u8, sizeof a->notes_u8);
     snprintf(a->root, sizeof a->root, "%s", a->notes);
     if (a->root[0]) {
         char *s1 = strrchr(a->root, '/');
