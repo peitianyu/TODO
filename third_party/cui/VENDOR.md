@@ -30,6 +30,8 @@
    - 新增 `.danger_lines`、`.danger_line_count`：按 1 基行号把整行画成危险色（超时任务行标红）。
    - 富文本的内联图片可点：`cui_code_editor_result.clicked_image` 返回这一帧被按下的
      图片相对路径（悬停显示手形光标，按下不像点正文那样移动光标），应用据此放大看大图。
+   - 富文本（`.rich`）的 Enter 会续写列表：`- ` `* ` `+ `、`- [ ] `、`☐ ` 换行后自动补上标记；
+     `1. ` / `1) ` 编号自动 +1；标记后面没有内容时 Enter 结束列表（`cui__ed_md_marker`）。
 2. `src/cui_core.c`、`src/cui_widgets.c`
    - 只能横向滚的窄条（分类/标签 chips）：无纵向溢出时普通滚轮直接横向滚（不必 Shift）。
 2. `include/cui/cui.h`

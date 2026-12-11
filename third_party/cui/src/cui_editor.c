@@ -519,10 +519,62 @@ static void cui__ed_indent(cui__ed *E, bool out) {
     e->anchor = map[1];
 }
 
+/* Markdown 富文本的列表行首标记：这一行以列表标记开头时，把下一行该用的标记写进
+ * out（Tab 后的缩进不算，由调用方另补）；返回标记字节数，*old_len 得到本行
+ * 缩进 + 标记的字节数。不是列表返回 0。 */
+static int cui__ed_md_marker(const char *s, int ls, int le, char *out, int cap, int *old_len) {
+    *old_len = 0;
+    int i = ls;
+    while (i < le && (s[i] == ' ' || s[i] == '\t')) i++;
+    int ind = i - ls;
+    const char *r = s + i;
+    int rl = le - i;
+    /* - [ ] / - [x] / - [X]：续行补一个未勾选的方框 */
+    if (rl >= 5 && r[0] == '-' && r[1] == ' ' && r[2] == '[' &&
+        (r[3] == ' ' || r[3] == 'x' || r[3] == 'X') && r[4] == ']' && (rl == 5 || r[5] == ' ')) {
+        memcpy(out, "- [ ] ", 6);
+        *old_len = ind + (rl > 5 ? 6 : 5);
+        return 6;
+    }
+    /* - / * / + 无序列表 */
+    if (rl >= 2 && (r[0] == '-' || r[0] == '*' || r[0] == '+') && r[1] == ' ') {
+        out[0] = r[0];
+        out[1] = ' ';
+        *old_len = ind + 2;
+        return 2;
+    }
+    /* ☐ / ☑ / ✘ 待办符号：续行补一个空的 ☐ */
+    if (rl >= 4 && (memcmp(r, "\xE2\x98\x90 ", 4) == 0 || memcmp(r, "\xE2\x98\x91 ", 4) == 0 ||
+                    memcmp(r, "\xE2\x9C\x98 ", 4) == 0)) {
+        memcpy(out, "\xE2\x98\x90 ", 4);
+        *old_len = ind + 4;
+        return 4;
+    }
+    /* 1. / 1) 有序列表：编号 +1 */
+    int d = 0;
+    while (d < rl && d < 9 && r[d] >= '0' && r[d] <= '9') d++;
+    if (d > 0 && d + 1 < rl && (r[d] == '.' || r[d] == ')') && r[d + 1] == ' ') {
+        int num = 0, w = 0, v;
+        char tmp[12];
+        for (int q = 0; q < d; q++) num = num * 10 + (r[q] - '0');
+        v = num + 1;
+        do { tmp[w++] = (char)('0' + v % 10); v /= 10; } while (v > 0 && w < 11);
+        if (w + 2 > cap) return 0;
+        for (int q = 0; q < w; q++) out[q] = tmp[w - 1 - q];
+        out[w] = r[d];
+        out[w + 1] = ' ';
+        *old_len = ind + d + 2;
+        return w + 2;
+    }
+    return 0;
+}
+
 /* Enter: a new line at the indentation of this one, a level deeper after an
  * opening brace (C-like languages) or a colon (Python); between a pair of
- * braces the closing one moves down a line of its own. */
-static void cui__ed_newline(cui__ed *E, int lang_kind) {
+ * braces the closing one moves down a line of its own. In the Markdown (rich)
+ * editor a line that starts with a list marker continues the list on the new
+ * line, numbered items going up by one. */
+static void cui__ed_newline(cui__ed *E, int lang_kind, bool md) {
     cui_edit_state *e = &E->st->ed;
     int s0 = CUI_MIN(e->cursor, e->anchor), s1 = CUI_MAX(e->cursor, e->anchor);
     int line = cui__ed_line_of(E, s0), ls = E->ls[line];
@@ -535,11 +587,32 @@ static void cui__ed_newline(cui__ed *E, int lang_kind) {
     while (j < E->len && (E->buf[j] == ' ' || E->buf[j] == '\t')) j++;
     char after = j < E->len ? E->buf[j] : 0;
     bool split = lang_kind == 1 && ((before == '{' && after == '}') || (before == '[' && after == ']') || (before == '(' && after == ')'));
+    char marker[16];
+    int mlen = 0;
+    if (md && s0 == s1 && !deeper && !split) {
+        int le = cui__ed_end(E, line), old_len = 0;
+        mlen = cui__ed_md_marker(E->buf, ls, le, marker, (int)sizeof marker, &old_len);
+        if (mlen > 0 && s0 >= ls + old_len) {
+            /* 标记后面什么也没有：Enter 结束列表，删掉标记、留下缩进 */
+            int empty = 1;
+            for (int q = ls + old_len; q < le; q++)
+                if (E->buf[q] != ' ' && E->buf[q] != '\t' && E->buf[q] != '\r') { empty = 0; break; }
+            if (empty) {
+                int ft = cui__ed_first_text(E, line);
+                if (cui__ed_replace(E, ft, s0, "", 0, 3))
+                    e->cursor = e->anchor = e->last_cursor = ft;
+                return;
+            }
+        } else {
+            mlen = 0;
+        }
+    }
     int ind = ind_end - ls, unit = E->use_tabs ? 1 : E->tab;
-    char *t = cui__frame_alloc(E->ui, (size_t)(ind * 2 + unit + 3));
+    char *t = cui__frame_alloc(E->ui, (size_t)(ind * 2 + unit + mlen + 3));
     int n = 0;
     t[n++] = '\n';
     memcpy(t + n, E->buf + ls, (size_t)ind); n += ind;
+    if (mlen > 0) { memcpy(t + n, marker, (size_t)mlen); n += mlen; }
     if (deeper) { if (E->use_tabs) t[n++] = '\t'; else for (int i = 0; i < unit; i++) t[n++] = ' '; }
     int caret = n;
     if (split) { t[n++] = '\n'; memcpy(t + n, E->buf + ls, (size_t)ind); n += ind; }
@@ -1436,7 +1509,7 @@ static void cui__edf_edit_keys(cui__edf *f) {
         cui__ed_replace(E, s0, to, "", 0, 2);
         e->cursor = e->anchor = e->last_cursor = s0;
     }
-    for (int rep = ui->kpressed[CUI_KEY_ENTER]; rep > 0 && !prim; rep--) cui__ed_newline(E, f->lang_kind);
+    for (int rep = ui->kpressed[CUI_KEY_ENTER]; rep > 0 && !prim; rep--) cui__ed_newline(E, f->lang_kind, f->o->rich);
     if (cui_key_pressed(ui, CUI_KEY_TAB) && !(f->mods & CUI_MOD_CTRL)) {
         s0 = CUI_MIN(e->cursor, e->anchor); s1 = CUI_MAX(e->cursor, e->anchor);
         if (shift || s1 > s0) cui__ed_indent(E, shift);
