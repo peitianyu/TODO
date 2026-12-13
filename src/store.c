@@ -60,15 +60,18 @@ static size_t line_len(const char *p) {
 }
 
 /* 返回正文起点；front_len 是 front matter 的字节数（0 表示没有）。
- * cat / cat_cap 非空时读出 `category:`（也认 `cat:`），空字符串 = 未分类。 */
+ * cat / cat_cap 非空时读出 `category:`（也认 `cat:`），空字符串 = 未分类。
+ * order / has_order 非空时读出手动排序的 `order:`（没写 has_order 为 false）。 */
 static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned, bool *ontop,
-                          bool *sticker, int *opacity, char *cat, size_t cat_cap,
-                          size_t *front_len) {
+                          bool *sticker, int *opacity, double *order, bool *has_order,
+                          char *cat, size_t cat_cap, size_t *front_len) {
     *color = TP_YELLOW;
     if (pinned) *pinned = false;
     if (ontop) *ontop = false;
     if (sticker) *sticker = false;
     if (opacity) *opacity = 0;
+    if (order) *order = 0;
+    if (has_order) *has_order = false;
     if (cat && cat_cap) cat[0] = 0;
     *front_len = 0;
 
@@ -130,6 +133,18 @@ static size_t parse_front(const char *buf, size_t len, int *color, bool *pinned,
             int pct = 0;
             for (size_t i = 0; i < vl && v[i] >= '0' && v[i] <= '9'; i++) pct = pct * 10 + (v[i] - '0');
             if (pct >= 20 && pct <= 100) *opacity = pct;   /* 太淡就没法点了，下限 20 */
+        }
+        if (order && has_order && n > 6 && strncmp(p, "order:", 6) == 0) {
+            const char *v = p + 6;
+            size_t vl = n - 6;
+            while (vl && (*v == ' ' || *v == '\t')) { v++; vl--; }
+            char tmp[32];
+            size_t c = vl < sizeof tmp - 1 ? vl : sizeof tmp - 1;
+            memcpy(tmp, v, c);
+            tmp[c] = 0;
+            char *end = NULL;
+            double d = strtod(tmp, &end);
+            if (end && end != tmp) { *order = d; *has_order = true; }
         }
         if (cat && cat_cap) {
             const char *v = NULL;
@@ -503,6 +518,7 @@ static void read_meta(const char *path, tp_note *n, bool front_cat) {
     int opacity = 0;
     char cat[TP_CAT_LEN];
     size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity,
+                                  &n->order, &n->has_order,
                                   front_cat ? cat : NULL, front_cat ? sizeof cat : 0, &fl);
     n->color = color;
     n->pinned = pinned;
@@ -517,6 +533,13 @@ static void read_meta(const char *path, tp_note *n, bool front_cat) {
 static int cmp_note(const void *pa, const void *pb) {
     const tp_note *x = pa, *y = pb;
     if (x->pinned != y->pinned) return x->pinned ? -1 : 1;   /* 置顶的排前面 */
+    /* 手动排过序的按 order 升序；没排过的（新加的 / 从外面拿进来的）排在后面 */
+    if (x->has_order || y->has_order) {
+        if (!y->has_order) return -1;
+        if (!x->has_order) return 1;
+        if (x->order < y->order) return -1;
+        if (x->order > y->order) return 1;
+    }
     if (x->mtime < y->mtime) return 1;
     if (x->mtime > y->mtime) return -1;
     return strcmp(y->name, x->name);
@@ -1052,7 +1075,7 @@ bool tp_load_body(tp_app *a, int index) {
     bool pinned = n->pinned, ontop = a->ontop, sticker = n->sticker;
     int opacity = 0;
     size_t body_off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity,
-                                  NULL, 0, &fl);
+                                  NULL, NULL, NULL, 0, &fl);
 
     if (fl > 0 && fl < sizeof a->front) {
         memcpy(a->front, buf, fl);
@@ -1119,7 +1142,19 @@ bool tp_create_note(tp_app *a, char *out, size_t cap) {
         snprintf(path, sizeof path, "%.400s/%.95s", a->notes, name);
     }
 
-    if (!write_note_file(path, "---\ncolor: yellow\n---\n", "")) return false;
+    /* 已经手动排过序时，新便签排在最前（比最小 order 还小），
+     * 否则按默认的 mtime 倒序（新便签本来就在最前） */
+    double first = 0;
+    bool has_first = false;
+    for (int i = 0; i < a->count; i++) {
+        if (!a->items[i].has_order) continue;
+        if (!has_first || a->items[i].order < first) { first = a->items[i].order; has_first = true; }
+    }
+    char front[64];
+    if (has_first) snprintf(front, sizeof front, "---\ncolor: yellow\norder: %.0f\n---\n", first - 1);
+    else snprintf(front, sizeof front, "---\ncolor: yellow\n---\n");
+
+    if (!write_note_file(path, front, "")) return false;
 
     tp_store_reload(a);
     if (out && cap) snprintf(out, cap, "%s", path);
@@ -1344,7 +1379,7 @@ bool tp_set_color(tp_app *a, int index, int color) {
 
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, &fl);
 
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
@@ -1510,7 +1545,7 @@ bool tp_set_category(tp_app *a, int index, const char *cat) {
     if (!buf) return false;
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, &fl);
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
         memcpy(front, buf, fl);
@@ -1542,7 +1577,7 @@ bool tp_set_opacity(tp_app *a, int index, int pct) {
     if (!buf) return false;
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, &fl);
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
         memcpy(front, buf, fl);
@@ -1574,7 +1609,7 @@ static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
     if (!buf) return false;
     size_t fl = 0;
     int old = 0;
-    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, 0, &fl);
+    size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, &fl);
     char front[TP_FRONT_CAP];
     if (fl > 0 && fl < sizeof front) {
         memcpy(front, buf, fl);
@@ -1591,6 +1626,44 @@ static bool set_note_flag(tp_app *a, int index, const char *key, bool on) {
 /* 列表里的“置顶”：只是排序，排到列表最前 */
 bool tp_set_pinned(tp_app *a, int index, bool pinned) {
     return set_note_flag(a, index, "pinned", pinned);
+}
+
+/* 手动排序（拖拽重排）：seq[] 是便签的新显示顺序（items 下标），
+ * 按 1..count 把位置写进每条便签 front matter 的 order:。
+ * 只改 order 一行，正文与其它标记原样保留。 */
+bool tp_apply_order(tp_app *a, const int *seq, int count) {
+    if (!seq) return false;
+    bool ok = true;
+    for (int k = 0; k < count; k++) {
+        int index = seq[k];
+        if (index < 0 || index >= a->count) continue;
+        tp_note *n = &a->items[index];
+        char val[16];
+        snprintf(val, sizeof val, "%d", k + 1);
+
+        size_t len = 0;
+        char *buf = read_file(n->path, &len);
+        if (!buf) { ok = false; continue; }
+        size_t fl = 0;
+        int old = 0;
+        size_t off = parse_front(buf, len, &old, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, &fl);
+        char front[TP_FRONT_CAP];
+        if (fl > 0 && fl < sizeof front) {
+            memcpy(front, buf, fl);
+            front[fl] = 0;
+        } else {
+            front[0] = 0;
+        }
+        front_apply_str(front, sizeof front, "order", val);
+        if (write_note_file(n->path, front, buf + off)) {
+            n->order = (double)(k + 1);
+            n->has_order = true;
+        } else {
+            ok = false;
+        }
+        free(buf);
+    }
+    return ok;
 }
 
 /* 便签窗口的“钉住”：窗口总在最上层，与列表排序无关 */

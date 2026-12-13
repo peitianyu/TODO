@@ -121,6 +121,7 @@ graph LR
 |---|---|
 | 颜色 | front matter `color: yellow\|green\|pink\|purple\|blue\|gray` |
 | 列表置顶（排序） | front matter `pinned: true` |
+| 手动排序 | front matter `order: N`（1 起；拖拽重排时整组重编，没排过就没有这行） |
 | 窗口钉住（TopMost） | front matter `ontop: true` |
 | 窗口位置/大小 | `state/windows/<key>.ini`（不进 md） |
 | 标签 `#tag` | **不存**，扫描正文时提取（`scan_line_tags`），列表汇总去重后做 chips |
@@ -130,7 +131,7 @@ graph LR
 | 标题 / 预览 / 待办计数 | **不存**，每次扫描正文实时算（`analyse_body`） |
 | 任务状态 | 正文行首符号：`☐ ☑ ✘` 或 `- [ ] - [x] - [-]` |
 | 完成/开始/取消时间 | 行尾 `@done(...) @started(...) @cancelled(...)`，解析标题时剥掉 |
-| 排序 | `pinned` 优先，其次 `mtime` 倒序，再按文件名 |
+| 排序 | `pinned` 优先，其次手动排过的按 `order` 升序，再按 `mtime` 倒序，最后按文件名 |
 
 约定：**派生数据一律不落盘**，所以外部用任何编辑器改 md，列表 1 秒内就能看到正确结果。
 
@@ -223,6 +224,7 @@ cui_shortcut(...) ──► tp_toggle_box_line(buf, line, &caret)   // 或 tp_wr
 | 回收站还原 | `tp_restore_note` → `rename` 回 `notes/` | 同名时加 `-时间戳`，不覆盖；reload |
 | 彻底删除 / 清空 | `tp_purge_note` / `tp_empty_trash` → `remove` | 清掉指向它的撤销记录；reload |
 | 置顶 | `tp_set_pinned` → 改写 front matter `pinned:` | 文件重写，不 reload（由调用方 reload） |
+| 拖拽重排 | `tp_apply_order(seq[])` → 按新顺序给每条便签写 `order:` | 一拖写 N 个文件（只改 `order:` 一行），随后 reload |
 | 钉住 | `tp_set_ontop` → 改写 `ontop:` + `SetWindowPos` | 仅便签窗口 |
 | 改色 | `tp_set_color` → 改写 front matter `color:` | 若正是打开的便签，走内存 `front` + 立即保存 |
 

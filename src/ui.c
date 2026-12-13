@@ -42,7 +42,8 @@ static bool color_swatch(cui_ctx *ui, int c, bool active) {    const cui_color *
     return clicked;
 }
 
-static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected, bool *delete_hit) {
+static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected, bool dragging,
+                      bool *delete_hit) {
     tp_note *n = &a->items[i];
     const cui_color *pal = tp_palette();
 
@@ -52,10 +53,13 @@ static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected
      * 不是最后一个子控件的矩形——那会造成悬停判定在“图标按钮 / 占位方框”之间跳。 */
     a->card_rect[i] = cui_last_rect(ui);
     {
-        cui_box(ui, .bg = hovered ? pal[n->color] : CUI_COLOR_SURFACE,
+        /* 拖动中的那张卡片：抬高 + 强调色描边，和普通卡片区分开 */
+        cui_box(ui, .bg = hovered || dragging ? pal[n->color] : CUI_COLOR_SURFACE,
                 .radius = 14, .pad = 12, .gap = 6, .width = CUI_FILL, .height = CUI_FILL,
-                .border = selected ? 2 : 1,
-                .border_color = selected ? INK : CUI_COLOR_BORDER_SUBTLE) {
+                .border = (selected || dragging) ? 2 : 1,
+                .border_color = dragging ? CUI_COLOR_ACCENT
+                                          : selected ? INK : CUI_COLOR_BORDER_SUBTLE,
+                .elevation = dragging ? CUI_ELEVATION_FLOATING : CUI_ELEVATION_NONE) {
             char date[32];
             tp_format_date(n->mtime, date, sizeof date);
             cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER, .height = CUI_PX(24)) {
@@ -97,6 +101,58 @@ static bool draw_card(cui_ctx *ui, tp_app *a, int i, bool hovered, bool selected
     }
     cui_card_end(ui);
     return clicked;
+}
+
+/* 拖拽重排：鼠标越过卡片中线就把它挪到新位置（实时换位，松手才落盘）。
+ * 置顶组与普通组不互相跨越——置顶永远在最前，和右键「置顶」的语义一致。 */
+static void drag_track(tp_app *a, int vn, cui_vec2 mp) {
+    if (a->drag_pos < 0 || a->drag_pos >= vn) return;
+    /* 可见项里置顶的那一撮是前缀（排序规则保证），拖动只能在自己的组里换位 */
+    int pinned_n = 0;
+    while (pinned_n < vn && a->items[a->drag_vis[pinned_n]].pinned) pinned_n++;
+    int lo = 0, hi = vn - 1;
+    if (a->items[a->drag_vis[a->drag_pos]].pinned) hi = pinned_n - 1;
+    else lo = pinned_n;
+
+    int from = a->drag_pos;
+    float h = a->card_rect[a->drag_vis[from]].h;
+    float mid = mp.y - a->drag_grab + h * 0.5f;
+    int to = from;
+    for (int k = from + 1; k <= hi; k++) {
+        cui_rect r = a->card_rect[a->drag_vis[k]];
+        if (r.h > 0 && mid > r.y + r.h * 0.5f) to = k;
+    }
+    for (int k = from - 1; k >= lo; k--) {
+        cui_rect r = a->card_rect[a->drag_vis[k]];
+        if (r.h > 0 && mid < r.y + r.h * 0.5f) to = k;
+    }
+    if (to == from) return;
+
+    int item = a->drag_vis[from];
+    if (to > from)
+        memmove(&a->drag_vis[from], &a->drag_vis[from + 1], sizeof(int) * (size_t)(to - from));
+    else
+        memmove(&a->drag_vis[to + 1], &a->drag_vis[to], sizeof(int) * (size_t)(from - to));
+    a->drag_vis[to] = item;
+    a->drag_pos = to;
+}
+
+/* 松手：可见便签按拖动后的顺序占回它们原来的槽位（被搜索/筛选藏起来的保持原位），
+ * 再把 1..count 的位置写进每条便签的 order:，最后重扫一次让列表按新顺序排。 */
+static void drag_commit(tp_app *a, int vn) {
+    if (a->count <= 0 || vn <= 0) return;
+    static int seq[TP_MAX_NOTES];
+    static bool shown[TP_MAX_NOTES];
+    memset(shown, 0, sizeof(bool) * (size_t)a->count);
+    for (int k = 0; k < vn; k++) {
+        int i = a->drag_vis[k];
+        if (i >= 0 && i < a->count) shown[i] = true;
+    }
+    int vi = 0;
+    for (int i = 0; i < a->count; i++)
+        seq[i] = shown[i] ? a->drag_vis[vi++] : i;
+    tp_apply_order(a, seq, a->count);
+    tp_store_reload(a);
 }
 
 #ifndef _WIN32
@@ -417,6 +473,8 @@ static void switch_view(tp_app *a, int view) {
     a->due_filter = 0;
     a->ctx_index = -1;
     a->selected = -1;
+    a->drag_from = -1;
+    a->drag_active = false;
     a->need_reload = false;
     a->undo_src[0] = 0;
     a->undo_dst[0] = 0;
@@ -484,12 +542,36 @@ static void category_dialog(cui_ctx *ui, tp_app *a) {
     }
 }
 
+/* 当前视图里可见（匹配搜索 / 标签 / 日期 / 分类）的便签下标，数组顺序即绘制与上下键顺序。
+ * 拖拽重排提交后 items 顺序会变，需要再算一次，所以抽成函数。 */
+static int visible_notes(tp_app *a, int *vis) {
+    int vn = 0;
+    for (int i = 0; i < a->count; i++) {
+        if (!tp_note_matches(&a->items[i], a->query)) continue;
+        if (a->tag_filter[0] && !tp_note_has_tag(&a->items[i], a->tag_filter)) continue;
+        if (a->due_filter == 1 && !a->items[i].due_today) continue;
+        if (a->due_filter == 2 && !a->items[i].overdue) continue;
+        if (a->view == TP_VIEW_NOTES && a->cat_filter != TP_CAT_ALL) {
+            if (a->cat_filter == TP_CAT_NONE) {
+                if (a->items[i].cat[0]) continue;
+            } else if (a->cat_filter >= 0) {
+                if (a->cat_filter >= a->note_cat_count ||
+                    strcmp(a->items[i].cat, a->note_cats[a->cat_filter]) != 0) continue;
+            }
+        }
+        vis[vn++] = i;
+    }
+    return vn;
+}
+
 void tp_ui_list(cui_ctx *ui, tp_app *a) {
     double now = cui_time(ui);
     if (cui_key_pressed(ui, CUI_KEY_F1)) a->help_open = !a->help_open;
 
     static double last_scan;
-    if (!a->editor_open && !a->confirm_delete && !a->cat_dlg_open && now - last_scan > 1.0) {
+    /* 拖动重排时不重扫目录：items 下标被拖拽状态引用着，中间重排会让它对不上 */
+    if (!a->editor_open && !a->confirm_delete && !a->cat_dlg_open && a->drag_from < 0 &&
+        now - last_scan > 1.0) {
         last_scan = now;
         tp_store_reload(a);
         a->need_reload = false;
@@ -508,22 +590,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
 
     /* 可见（匹配搜索）的便签下标：键盘导航和绘制共用一份，数组顺序即上下键顺序 */
     int vis[TP_MAX_NOTES];
-    int vn = 0;
-    for (int i = 0; i < a->count; i++) {
-        if (!tp_note_matches(&a->items[i], a->query)) continue;
-        if (a->tag_filter[0] && !tp_note_has_tag(&a->items[i], a->tag_filter)) continue;
-        if (a->due_filter == 1 && !a->items[i].due_today) continue;
-        if (a->due_filter == 2 && !a->items[i].overdue) continue;
-        if (a->view == TP_VIEW_NOTES && a->cat_filter != TP_CAT_ALL) {
-            if (a->cat_filter == TP_CAT_NONE) {
-                if (a->items[i].cat[0]) continue;
-            } else if (a->cat_filter >= 0) {
-                if (a->cat_filter >= a->note_cat_count ||
-                    strcmp(a->items[i].cat, a->note_cats[a->cat_filter]) != 0) continue;
-            }
-        }
-        vis[vn++] = i;
-    }
+    int vn = visible_notes(a, vis);
 
     /* Enter / Del 只认按下的那一帧，按住不放不会连开窗口 */
     static bool enter_down, del_down;
@@ -706,19 +773,68 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         int shown = 0;
         cui_id sel_row = 0;
         cui_vec2 mp = cui_mouse_pos(ui);
-        cui_scroll(ui, .id = "notes", .height = CUI_FILL, .pad = 14, .gap = 10) {
+
+        /* ---- 拖拽重排：按下卡片后移动超过 4px 才算拖动，松手才写盘 ---- */
+        static bool prev_down;
+        bool mouse_down = cui_mouse_down(ui, CUI_MOUSE_LEFT);
+        bool mouse_pressed = cui_mouse_clicked(ui, CUI_MOUSE_LEFT) && !prev_down;
+        bool modal = a->confirm_delete || a->confirm_empty || a->arc_new_open ||
+                     a->cat_dlg_open || a->help_open || a->update_dlg || a->editor_open;
+        prev_down = mouse_down;
+        /* 这一帧之前就在拖（含刚松手的那一帧）：卡片被重排/重扫过，不能把它当点击打开 */
+        bool dragging_now = a->drag_active;
+
+        if (a->drag_from < 0 && mouse_pressed && !modal && a->view != TP_VIEW_TRASH) {
+            /* 用上一帧的卡片矩形找按下的那一张（含 3px 余量，和悬停判定一致） */
             for (int k = 0; k < vn; k++) {
                 int i = vis[k];
+                if (!point_in_pad(a->card_rect[i], mp, 3)) continue;
+                a->drag_from = i;
+                a->drag_pos = k;
+                a->drag_press_y = mp.y;
+                a->drag_grab = mp.y - a->card_rect[i].y;
+                a->drag_active = false;
+                memcpy(a->drag_vis, vis, sizeof(int) * (size_t)vn);
+                break;
+            }
+        }
+        if (a->drag_from >= 0 && !modal) {
+            float dy = mp.y - a->drag_press_y;
+            if (!mouse_down) {              /* 松手：真的拖过才写盘，否则只是一次点击 */
+                if (a->drag_active) {
+                    drag_commit(a, vn);
+                    /* 重排 + 重扫后 items 下标全变了（卡片 id 就是 items 下标），
+                     * 这一帧必须按新顺序重算一遍，否则会画错卡片 */
+                    vn = visible_notes(a, vis);
+                }
+                a->drag_from = -1;
+                a->drag_active = false;
+            } else {
+                if (!a->drag_active && (dy > 4 || dy < -4)) a->drag_active = true;
+                if (a->drag_active) {
+                    drag_track(a, vn, mp);
+                    dragging_now = true;    /* 拖动中的卡片不算点击 */
+                }
+            }
+        }
+        /* 拖动中按临时顺序画（卡片实时让位），平时就是 vis[] */
+        const int *ord = a->drag_active ? a->drag_vis : vis;
+
+        cui_scroll(ui, .id = "notes", .height = CUI_FILL, .pad = 14, .gap = 10) {
+            for (int k = 0; k < vn; k++) {
+                int i = ord[k];
                 shown++;
 
                 bool hovered = a->force_hover == i || point_in_pad(a->card_rect[i], mp, 3);
                 bool selected = i == a->selected;
+                bool dragging = dragging_now && i == a->drag_from;
                 bool del = false;
                 cui_push_id_int(ui, i);
                 if (selected) sel_row = cui_make_id(ui, "note-card");
-                if (draw_card(ui, a, i, hovered, selected, &del)) {
-                    /* 回收站里的卡片只用于看/还原，不打开便签窗口 */
-                    if (a->view != TP_VIEW_TRASH) {
+                if (dragging) cui_set_cursor(ui, CUI_CURSOR_MOVE);
+                if (draw_card(ui, a, i, hovered, selected, dragging, &del)) {
+                    /* 回收站里的卡片只用于看/还原，不打开便签窗口；拖动后松手不算点击 */
+                    if (!dragging_now && a->view != TP_VIEW_TRASH) {
                         open_index = i;
                         a->selected = i;
                     }
@@ -831,7 +947,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                     }
                 }
                 cui_pop_id(ui);
-                if (del) {
+                if (del && !dragging_now) {
                     open_index = -1;
                     a->pending_delete = i;
                     a->pending_purge = a->view == TP_VIEW_TRASH;

@@ -20,7 +20,7 @@
 #define TP_TAGS_MAX  24    /* 列表顶部最多显示几个标签 */
 
 /* 应用版本：改这里时同步 src/app.rc 的 FILEVERSION（scripts/release.ps1 核对两边） */
-#define TP_APP_VERSION "1.5.0"
+#define TP_APP_VERSION "1.6.0"
 /* 检查更新走的仓库与 release 里的程序附件名 */
 #define TP_REPO_SLUG   "peitianyu/TODO"
 #define TP_UPDATE_ASSET "app.exe"
@@ -47,6 +47,8 @@ typedef struct {
     int  open_tasks;
     int  done_tasks;
     long long mtime;
+    double order;                     /* 手动排序：front matter 的 order:（没排过时 has_order = false） */
+    bool has_order;                   /* 有没有手动排过序（拖拽重排落盘后为 true） */
     int  color;
     bool pinned;                      /* 列表置顶：只是排序，排到最前 */
     bool ontop;                       /* 窗口钉住：便签窗口总在最上层 */
@@ -142,6 +144,13 @@ typedef struct {
     char undo_dst[TP_PATH_CAP];       /* 实际移到 trash 的路径（重名时带时间戳） */
     double undo_until;                /* 截止时刻（time(NULL) 的秒数） */
     int  force_hover;                 /* 截图/测试用：强制悬停某张卡片 */
+    /* 拖拽重排：按住卡片移动超过 4px 才算拖动，松手时把新顺序写进 front matter */
+    int  drag_from;                   /* 正在拖的 items 下标（-1 = 没在拖） */
+    int  drag_pos;                    /* 它在 drag_vis[] 里的位置 */
+    float drag_press_y;               /* 按下时的鼠标 y */
+    float drag_grab;                  /* 按下点距卡片顶部的偏移 */
+    bool drag_active;                 /* 已越过阈值：卡片跟着鼠标实时换位 */
+    int  drag_vis[TP_MAX_NOTES];      /* 可见便签的临时顺序（items 下标） */
     cui_rect card_rect[TP_MAX_NOTES]; /* 上一帧卡片矩形，用于悬停判定 */
 
     /* 检查更新：网络线程写、界面每帧读；只在字/状态之间通信，不加锁 */
@@ -192,6 +201,9 @@ bool tp_set_color(tp_app *a, int index, int color);
 bool tp_set_category(tp_app *a, int index, const char *cat);
 /* 列表置顶（排序）与便签窗口钉住（窗口置顶）是两个独立开关 */
 bool tp_set_pinned(tp_app *a, int index, bool pinned);
+/* 手动排序：seq[] 是便签的新显示顺序（items 下标，count = a->count），
+ * 按 1..count 写回每条便签 front matter 的 order: */
+bool tp_apply_order(tp_app *a, const int *seq, int count);
 bool tp_set_ontop(tp_app *a, int index, bool ontop);
 bool tp_set_sticker(tp_app *a, int index, bool on);
 /* 窗口透明度：pct 1..100，100 或 0 = 不透明（front matter 里删掉 opacity 行） */

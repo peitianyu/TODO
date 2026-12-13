@@ -597,6 +597,56 @@ int main(void) {
         CHECK(strcmp(x, "☐ 一") == 0);
     }
 
+    /* 手动排序（拖拽重排）：顺序写进 front matter 的 order:，重扫后按它排；
+     * 置顶永远在最前；排序生效后新便签排到所在分组的最前 */
+    {
+        char pn[3][TP_PATH_CAP];
+        for (int i = 0; i < 3; i++) assert(tp_create_note(&a, pn[i], sizeof pn[i]));
+        assert(a.count == 3);
+        for (int i = 0; i < a.count; i++) {
+            assert(tp_load_body(&a, i));
+            snprintf(a.body, sizeof a.body, "便签 %s\n", a.items[i].name);
+            a.dirty = true;
+            assert(tp_save_body(&a));
+        }
+        tp_store_reload(&a);
+        assert(a.count == 3);
+        assert(!a.items[0].has_order);              /* 还没排过：没有 order */
+
+        char names[3][96];
+        for (int i = 0; i < 3; i++) snprintf(names[i], sizeof names[i], "%s", a.items[i].name);
+
+        /* 倒过来 */
+        int seq[3] = { 2, 1, 0 };
+        assert(tp_apply_order(&a, seq, 3));
+        tp_store_reload(&a);
+        assert(a.count == 3);
+        for (int i = 0; i < 3; i++) CHECK(strcmp(a.items[i].name, names[2 - i]) == 0);
+        const char *ord_md = read_all_text(a.items[0].path);
+        CHECK(ord_md && strstr(ord_md, "order: 1"));
+
+        /* 置顶仍然排在最前，不受 order 影响 */
+        int last = tp_find_note(&a, names[0]);
+        assert(last == 2);
+        assert(tp_set_pinned(&a, last, true));
+        tp_store_reload(&a);
+        CHECK(strcmp(a.items[0].name, names[0]) == 0);
+        CHECK(a.items[0].pinned);
+
+        /* 排序生效后新建的便签排在最前（order 比现有的都小），但仍在置顶之后 */
+        char p4[TP_PATH_CAP];
+        assert(tp_create_note(&a, p4, sizeof p4));
+        tp_store_reload(&a);
+        assert(a.count == 4);
+        const char *base = strrchr(p4, '\\') ? strrchr(p4, '\\') + 1 : strrchr(p4, '/') + 1;
+        CHECK(a.items[0].name && strcmp(a.items[0].name, names[0]) == 0);
+        CHECK(strcmp(a.items[1].name, base) == 0);
+        CHECK(a.items[1].has_order && a.items[1].order < 1);
+
+        for (int i = 0; i < 4; i++) assert(tp_delete_note(&a, 0));
+        assert(a.count == 0);
+    }
+
     /* 多级、尚不存在的目录也要能自己建 */
 #ifdef _WIN32
     _putenv_s("TODOPLUS_DIR", "tp-test-tmp\\deep\\nested");

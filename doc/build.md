@@ -23,6 +23,7 @@ Linux / WSL 用 `./build.sh lib|dev|release|test|shot|check|clean`，默认同�
 .\scripts\shot-menu.ps1 -Close       # 点标题栏 ✕，并报告进程是否退出
 .\scripts\shot-readme.ps1            # 造 6 条演示便签，生成 README 用截图 → doc\screenshots\
 .\scripts\test-keys.ps1              # 真实按键 Ctrl+B / Ctrl+I / Alt+Shift+X / Ctrl+Shift+L，回读文件
+.\scripts\test-drag.ps1              # 真实鼠标拖拽重排：读回 order:，并确认拖完没多开便签窗口
 .\scripts\test-help.ps1              # 真实按 F1 开合快捷键面板 → out\help-*.png
 .\scripts\test-help.ps1 -Mode hover  # 悬浮底栏 ? 看 tooltip「快捷键 F1」
 .\scripts\test-help.ps1 -Mode click  # 点底栏 ? 打开面板
