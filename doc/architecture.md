@@ -6,7 +6,8 @@
 ## 1. 一句话概括
 
 单个 C 程序、两种进程形态（列表窗口 / 便签窗口），UI 全用内嵌的 CUI 自绘；
-**文件系统就是数据库**（一便签一个 `.md`），没有数据库、没有网络、没有后台线程。
+**文件系统就是数据库**（一便签一个 `.md`），没有数据库、没有后台服务；
+网络只有两处，都在独立线程里跑（查更新、局域网互传）。
 
 ## 2. 分层与依赖方向
 
@@ -16,6 +17,7 @@ graph TD
     main --> store[store.c<br/>文件层 + 文本层]
     ui --> store
     ui --> image[image.c<br/>剪贴板图片]
+    ui --> lan[lan.c<br/>局域网互传]
     store --> image
     main --> cui[CUI<br/>third_party/cui]
     ui --> cui
@@ -40,6 +42,7 @@ graph TD
 | `src/store.c` | 1326 | 目录扫描、front matter 解析/改写、原子保存、文件移动、**以及 Markdown 文本变换** |
 | `src/image.c` | 103 | 剪贴板 CF_DIB → PNG，`assets/` 唯一路径 |
 | `src/update.c` | 400 | 查 GitHub release（WinINet，跟系统代理）、下载 `app.exe`、临时 .cmd 重启替换 |
+| `src/lan.c` | 400 | 局域网便签互传：5 位码一次投递，UDP 广播找人 + TCP 拉取（仅 Windows） |
 | `src/window.c` | 111 | 窗口位置/大小记忆：`state/windows/<key>.ini`，每个窗口一份；图片窗口的钉住存 `state/image.ini` |
 | `tests/test_store.c` | 221 | 文件层回归（新建/保存/重读/改色/删除） |
 

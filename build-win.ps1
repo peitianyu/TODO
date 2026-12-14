@@ -3,6 +3,7 @@
 #   .\build-win.ps1 dev       gcc -O0 编应用 → bin/app_dev.exe（迭代，约 1 秒）
 #   .\build-win.ps1 release   gcc -O2 编应用 → bin/app.exe（发布）
 #   .\build-win.ps1 test      编译并运行文件层测试
+#   .\build-win.ps1 test-lan  局域网互传自测（本机两个实例走真 UDP/TCP）
 #   .\build-win.ps1 shot      无头渲染列表与弹窗截图到 out\
 #   .\build-win.ps1 clean     清理产物（保留 bin\notes 便签数据）
 #
@@ -26,7 +27,7 @@ $ar  = "ar"
 
 $winLibs = @(
     "-luser32", "-lgdi32", "-lopengl32", "-lshell32",
-    "-limm32", "-ldwmapi", "-lcomdlg32", "-lole32", "-lwininet"
+    "-limm32", "-ldwmapi", "-lcomdlg32", "-lole32", "-lwininet", "-lws2_32"
 )
 
 function Cui-Sources {
@@ -122,6 +123,18 @@ function Do-Test {
     if ($LASTEXITCODE -ne 0) { throw "测试失败" }
 }
 
+# 局域网互传：同一进程里开两个窗口模型，走真 UDP 广播 + 真 TCP 验证一遍
+function Do-TestLan {
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    Write-Host "==> gcc 编译 tests/test_lan.c"
+    & $gcc -std=gnu99 -O1 -I $inc -I (Join-Path $root "src") `
+        -o (Join-Path $bin "test_lan.exe") `
+        (Join-Path $root "tests\test_lan.c") (Join-Path $root "src\lan.c") -lws2_32
+    if ($LASTEXITCODE -ne 0) { throw "局域网互传测试编译失败" }
+    & (Join-Path $bin "test_lan.exe")
+    if ($LASTEXITCODE -ne 0) { throw "局域网互传测试失败" }
+}
+
 function Do-Shot {
     $exe = Join-Path $bin "app_dev.exe"
     if (-not (Test-Path $exe)) { throw "先运行 .\build-win.ps1 dev" }
@@ -192,10 +205,11 @@ switch ($Cmd.ToLower()) {
     "dev"     { Do-Dev }
     "release" { Do-Release }
     "test"    { Do-Test }
+    "test-lan" { Do-TestLan }
     "shot"    { Do-Shot }
     "clean"   { Do-Clean }
     default {
-        Write-Host "用法: .\build-win.ps1 [lib|dev|release|test|shot|clean]"
+        Write-Host "用法: .\build-win.ps1 [lib|dev|release|test|test-lan|shot|clean]"
         exit 1
     }
 }

@@ -164,6 +164,17 @@ typedef struct {
     char update_url[512];             /* TP_UPDATE_ASSET 的下载地址 */
     char update_msg[160];             /* 失败原因 / 状态说明 */
     char update_file[TP_PATH_CAP];    /* 已下载的新程序（待替换） */
+
+    /* 局域网互传（lan.c）：一次投递一份便签，5 位码，2 分钟有效。
+     * 网络线程只写 lan_state / lan_msg / lan_got，界面每帧读，不加锁。 */
+    int  lan_state;                   /* TP_LAN_* */
+    char lan_code[8];                 /* 发送方显示的 5 位码 */
+    char lan_input[8];                /* 接收方输入的码 */
+    char lan_msg[160];                /* 结果 / 失败原因 */
+    char lan_got[TP_TITLE_CAP];       /* 收到或发出的便签标题 */
+    double lan_until;                 /* 发送会话截止时刻（time_t 秒） */
+    bool lan_send_dlg;                /* 发送面板 */
+    bool lan_recv_dlg;                /* 接收面板 */
 } tp_app;
 
 /* ---- store.c ---- */
@@ -277,6 +288,23 @@ void tp_update_download(tp_app *a);
 void tp_update_apply(tp_app *a);
 /* 每帧调用：状态变了就决定要不要把结果摆到用户面前 */
 void tp_update_poll(tp_app *a);
+
+/* ---- lan.c：局域网便签互传（同一个网络下，5 位码一次投递；只有 Windows 真做事） ---- */
+enum {
+    TP_LAN_IDLE = 0,      /* 没在做事 */
+    TP_LAN_LISTEN,        /* 发送方：端口监听中，等对方输码 */
+    TP_LAN_DELIVERED,     /* 对方已经取走 */
+    TP_LAN_FETCH,         /* 接收方：正在找对方 / 正在拉取 */
+    TP_LAN_RECEIVED,      /* 收到并已写进 notes\ */
+    TP_LAN_FAILED         /* 失败，原因在 lan_msg */
+};
+/* 把第 index 条便签发出去：生成 5 位码、监听 120 秒；码写在 a->lan_code */
+void tp_lan_send(tp_app *a, int index);
+/* 取消正在等待的发送（端口立刻放开，可以重新发） */
+void tp_lan_cancel(tp_app *a);
+/* 用 a->lan_input 里的 5 位码去同一网络里找，找到就拉回来存进 notes\ */
+void tp_lan_recv(tp_app *a);
+
 const cui_color *tp_palette(void);
 const char *tp_color_name(int c);
 bool tp_note_matches(const tp_note *n, const char *q);

@@ -416,6 +416,87 @@ static void update_dialog(cui_ctx *ui, tp_app *a) {
     }
 }
 
+/* 局域网互传：发送方看码，接收方输码。
+ * 网络动作都在 lan.c 的线程里，这里只画状态和按钮。 */
+static void lan_dialog(cui_ctx *ui, tp_app *a) {
+    if (a->lan_send_dlg) {
+        int st = a->lan_state;
+        cui_dialog(ui, "发送到局域网", &a->lan_send_dlg, .width = 320,
+                   .description = a->lan_got[0] ? a->lan_got : "这条便签") {
+            cui_column(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                if (st == TP_LAN_LISTEN) {
+                    int left = (int)(a->lan_until - (double)time(NULL));
+                    char info[80];
+                    cui_text(ui, a->lan_code, .size = 34, .color = CUI_COLOR_ACCENT);
+                    snprintf(info, sizeof info, "让对方输入这个码 · 还剩 %d 秒",
+                             left < 0 ? 0 : left);
+                    cui_text(ui, info, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+                } else if (st == TP_LAN_DELIVERED) {
+                    cui_text(ui, "对方已经收下", .size = 16, .color = CUI_COLOR_SUCCESS);
+                    cui_text(ui, a->lan_msg, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+                } else {
+                    cui_text(ui, a->lan_msg[0] ? a->lan_msg : "这次发送没有成功",
+                             .size = 12, .color = CUI_COLOR_DANGER);
+                }
+            }
+            cui_dialog_footer(ui) {
+                bool listening = st == TP_LAN_LISTEN;
+                if (cui_button(ui, listening ? "取消" : "完成",
+                               .variant = listening ? CUI_BUTTON_SECONDARY : CUI_BUTTON_PRIMARY)) {
+                    if (listening) tp_lan_cancel(a);
+                    a->lan_state = TP_LAN_IDLE;
+                    a->lan_send_dlg = false;
+                }
+            }
+        }
+        /* 点 X / Esc 关掉也算取消，端口要立刻放开 */
+        if (!a->lan_send_dlg && a->lan_state == TP_LAN_LISTEN) {
+            tp_lan_cancel(a);
+            a->lan_state = TP_LAN_IDLE;
+        }
+        return;
+    }
+
+    if (a->lan_recv_dlg) {
+        int st = a->lan_state;
+        cui_dialog(ui, "接收局域网便签", &a->lan_recv_dlg, .width = 320,
+                   .description = "让对方点「发送到局域网」，把窗口上的 5 位数字告诉你。") {
+            int r = cui_input(ui, "lan-code", a->lan_input, sizeof a->lan_input,
+                              .label = "5 位验证码", .placeholder = "00000", .autofocus = true);
+            if (r & CUI_CHANGED) {
+                /* 只留数字，最多 5 位 */
+                char clean[8];
+                int k = 0;
+                for (const char *p = a->lan_input; *p && k < 5; p++)
+                    if (*p >= '0' && *p <= '9') clean[k++] = *p;
+                clean[k] = 0;
+                if (strcmp(clean, a->lan_input) != 0)
+                    snprintf(a->lan_input, sizeof a->lan_input, "%s", clean);
+            }
+            if (st == TP_LAN_FETCH) {
+                cui_text(ui, a->lan_msg, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+            } else if (st == TP_LAN_RECEIVED) {
+                cui_text(ui, "已经收到", .size = 14, .color = CUI_COLOR_SUCCESS);
+                if (a->lan_got[0])
+                    cui_text(ui, a->lan_got, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+            } else if (st == TP_LAN_FAILED) {
+                cui_text(ui, a->lan_msg, .size = 12, .color = CUI_COLOR_DANGER);
+            }
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, "关闭")) {
+                    a->lan_recv_dlg = false;
+                    a->lan_state = TP_LAN_IDLE;
+                }
+                if (cui_button(ui, "接收", .variant = CUI_BUTTON_PRIMARY,
+                               .disabled = strlen(a->lan_input) != 5 || st == TP_LAN_FETCH,
+                               .loading = st == TP_LAN_FETCH))
+                    tp_lan_recv(a);
+            }
+        }
+        return;
+    }
+}
+
 static void confirm_dialog(cui_ctx *ui, tp_app *a) {
     /* 回收站里删 = 永久删除，措辞与行为都不同 */
     if (a->pending_purge) {
@@ -1037,6 +1118,9 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                         a->confirm_empty = true;
                 }
             }
+            if (cui_icon_button(ui, CUI_ICON_WIFI, .size = CUI_SIZE_SM,
+                                .tooltip = "接收局域网便签（对方给 5 位码）"))
+                a->lan_recv_dlg = true;
             if (cui_icon_button(ui, CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM,
                                 .tooltip = "检查更新（当前 v" TP_APP_VERSION "）"))
                 tp_update_check(a, true);
@@ -1057,6 +1141,7 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
     if (a->cat_dlg_open) category_dialog(ui, a);
     help_dialog(ui, a, false);
     update_dialog(ui, a);
+    lan_dialog(ui, a);
 
     if (a->editor_open && a->dirty && now - a->dirty_at > 0.5) tp_save_body(a);
     if (a->editor_was_open && !a->editor_open && a->dirty) tp_save_body(a);
@@ -1133,6 +1218,10 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                     }
                     if (cui_menu_item(ui, "复制为图片", .icon = CUI_ICON_IMAGE))
                         a->export_request = true;
+                    if (cui_menu_item(ui, "发送到局域网", .icon = CUI_ICON_SEND)) {
+                        tp_lan_send(a, 0);
+                        a->lan_send_dlg = true;
+                    }
                     if (cui_menu_item(ui, "检查更新", .icon = CUI_ICON_DOWNLOAD))
                         tp_update_check(a, true);
                     if (cui_menu_item(ui, "便签列表", .icon = CUI_ICON_MENU)) {
@@ -1292,6 +1381,7 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
 
     help_dialog(ui, a, true);
     update_dialog(ui, a);
+    if (!export_mode) lan_dialog(ui, a);
     /* 面板关掉后把焦点还给正文，接着能继续打 */
     if (help_was && !a->help_open) a->focus_editor = true;
     /* 透明度滑条松手（或菜单已关）才落盘，拖动时不会每帧写文件 */

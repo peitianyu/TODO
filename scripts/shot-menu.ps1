@@ -3,6 +3,7 @@
 param(
     [string]$Note = (Join-Path $env:TEMP "tp-demo\notes\20261204-101500.md"),
     [string]$Out = (Join-Path $PSScriptRoot "..\out\menu.png"),
+    [string]$Exe = "",
     [switch]$List,
     [switch]$Close,
     [switch]$Plain
@@ -33,7 +34,8 @@ public static class ShotWin4 {
 
 [void][ShotWin4]::SetProcessDPIAware()
 
-$exe = Join-Path $PSScriptRoot "..\bin\app.exe"
+$exe = if ($Exe) { $Exe } else { Join-Path $PSScriptRoot "..\bin\app.exe" }
+if (!(Test-Path $exe)) { throw "找不到 $exe" }
 if ($List) {
     $p = Start-Process -FilePath $exe -PassThru
 } else {
