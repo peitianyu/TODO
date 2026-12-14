@@ -238,6 +238,8 @@ static const tp_key_hint HINTS_FORMAT[] = {
     { "Ctrl Shift L", "无序列表" },
     { "Ctrl Shift O", "有序列表" },
     { "Ctrl Shift Q", "引用" },
+    { "Tab",          "列表缩进一级（4 格）" },
+    { "Shift Tab",    "列表退回一级" },
 };
 static const tp_key_hint HINTS_WINDOW[] = {
     { "Alt O",     "透明 ⇄ 不透明（按滑条设的值）" },

@@ -1,4 +1,4 @@
-# Todo+ 便签 · Windows 构建脚本
+﻿# Todo+ 便签 · Windows 构建脚本
 #   .\build-win.ps1 lib       用 gcc 编 CUI → lib/libcui.a
 #   .\build-win.ps1 dev       gcc -O0 编应用 → bin/app_dev.exe（迭代，约 1 秒）
 #   .\build-win.ps1 release   gcc -O2 编应用 → bin/app.exe（发布）
@@ -24,6 +24,27 @@ $obj  = Join-Path $root "build\obj-win"
 
 $gcc = "gcc"
 $ar  = "ar"
+
+# 工具链：PATH 里没有 gcc / windres 时自动用 MSYS2 的 mingw64
+# （常见情况：直接双击 PowerShell 跑脚本，没把 MSYS2 的 bin 加进 PATH）
+function Use-Toolchain {
+    if ((Get-Command $gcc -ErrorAction SilentlyContinue) -and
+        (Get-Command windres -ErrorAction SilentlyContinue)) { return }
+    $cands = @(
+        "C:\msys64\mingw64\bin", "C:\msys64\ucrt64\bin", "C:\msys64\mingw32\bin",
+        "C:\mingw64\bin", "C:\mingw32\bin"
+    )
+    if ($env:MSYS2_ROOT) { $cands += (Join-Path $env:MSYS2_ROOT "mingw64\bin") }
+    foreach ($d in $cands) {
+        if ((Test-Path (Join-Path $d "gcc.exe")) -and (Test-Path (Join-Path $d "windres.exe"))) {
+            $env:Path = "$d;$env:Path"
+            Write-Host "工具链: $d"
+            return
+        }
+    }
+    throw "找不到 gcc / windres：把 MSYS2 的 mingw64\bin 加进 PATH，或改脚本里 Use-Toolchain 的候选目录"
+}
+Use-Toolchain
 
 $winLibs = @(
     "-luser32", "-lgdi32", "-lopengl32", "-lshell32",
@@ -90,6 +111,9 @@ function Do-Lib {
 
 function Do-Dev {
     if (-not (Test-Path $lib)) { throw "缺少 $lib，先运行 .\build-win.ps1 lib" }
+    if (Get-Process -Name "app_dev" -ErrorAction SilentlyContinue) {
+        throw "app_dev.exe 还在运行，Windows 不允许覆盖它 —— 先关掉窗口再编译"
+    }
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     $srcs = App-Sources
     $res = App-Resource
@@ -102,6 +126,9 @@ function Do-Dev {
 
 function Do-Release {
     if (-not (Test-Path $lib)) { throw "缺少 $lib，先运行 .\build-win.ps1 lib" }
+    if (Get-Process -Name "app" -ErrorAction SilentlyContinue) {
+        throw "app.exe 还在运行，Windows 不允许覆盖它 —— 先在托盘右键「退出」再编译"
+    }
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     $srcs = App-Sources
     $res = App-Resource

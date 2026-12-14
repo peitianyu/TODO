@@ -239,8 +239,9 @@ static int cui__ed_pos(const cui__ed *E, int line, float col) {
 enum { MDR_BOLD = 1, MDR_EM = 2, MDR_STRIKE = 4, MDR_CODE = 8, MDR_HEAD = 16, MDR_UNDER = 32,
        MDR_MARK = 128 };
 typedef struct { int a, b; unsigned char st; } cui__mdr;
-/* 行首块前缀：0 无，1 无序，2 未完成，3 已完成，4 引用，5 已取消 */
-typedef struct { int kind, a, b; } cui__md_prefix;
+/* 行首块前缀：0 无，1 无序，2 未完成，3 已完成，4 引用，5 已取消；
+ * indent 是前缀前面缩进的字节数（4 个空格 = 一级），用于多级列表 */
+typedef struct { int kind, a, b, indent; } cui__md_prefix;
 static int cui__md_scan(const char *s, int ls, int le, cui__mdr *out, int cap, cui__md_prefix *pf);
 
 /* 富文本量宽度的上下文：非 NULL 时 cui__ed_w 按行内样式（比例字体、加大字号）量，
@@ -276,7 +277,11 @@ static float cui__ed_span_w(cui_ctx *ui, const cui__ed_mctx *m, int from, int to
     cui__md_prefix pf = { 0, 0, 0 };
     int n = cui__md_scan(m->buf, m->ls, m->le, runs, 192, &pf);
     float x = 0;
-    if (pf.kind && !m->caret_line) x += pf.kind == 4 ? 10.0f : pf.kind == 1 ? 14.0f : 18.0f;
+    if (pf.kind && !m->caret_line) {
+        /* 缩进是纯文字宽度（不能用 cui__ed_w，它会把自己算的符号占位再加一遍） */
+        x += cui__ed_run_w(ui, CUI_FONT_BODY, m->size, m->tab, m->cw, m->buf, m->ls, m->ls + pf.indent);
+        x += pf.kind == 4 ? 10.0f : pf.kind == 1 ? 14.0f : 18.0f;
+    }
     for (int k = 0; k < n; k++) {
         int a = runs[k].a, b = runs[k].b;
         if (b <= a) continue;
@@ -712,6 +717,7 @@ static int cui__md_scan(const char *s, int ls, int le, cui__mdr *out, int cap, c
     int n = 0;
     pf->kind = 0;
     pf->a = pf->b = 0;
+    pf->indent = 0;
     unsigned char head = 0;
     int i = ls;
     int h = ls;
@@ -723,33 +729,41 @@ static int cui__md_scan(const char *s, int ls, int le, cui__mdr *out, int cap, c
         if (n < cap) out[n++] = (cui__mdr){ ls, e, MDR_MARK };
         i = e;
     }
-    /* 行首块前缀：- [ ] / - [x] / - / * / + / > / ☐ ☑ ✘ */
+    /* 行首块前缀：- [ ] / - [x] / - / * / + / > / ☐ ☑ ✘。
+     * 允许缩进：每缩进一个 tab 就是一个更高的列表层级。 */
     if (i < le) {
-        int kind = 0, pend = i;
-        if (le - i >= 6 && s[i] == '-' && s[i + 1] == ' ' && s[i + 2] == '[' &&
-            (s[i + 3] == ' ' || s[i + 3] == 'x' || s[i + 3] == 'X') && s[i + 4] == ']' && s[i + 5] == ' ') {
-            kind = s[i + 3] == ' ' ? 2 : 3;
-            pend = i + 6;
-        } else if ((s[i] == '-' || s[i] == '*' || s[i] == '+') && i + 1 < le && s[i + 1] == ' ') {
+        int ind_end = i, kind = 0, pend;
+        while (ind_end < le && (s[ind_end] == ' ' || s[ind_end] == '\t')) ind_end++;
+        pend = ind_end;
+        if (le - ind_end >= 6 && s[ind_end] == '-' && s[ind_end + 1] == ' ' && s[ind_end + 2] == '[' &&
+            (s[ind_end + 3] == ' ' || s[ind_end + 3] == 'x' || s[ind_end + 3] == 'X') &&
+            s[ind_end + 4] == ']' && s[ind_end + 5] == ' ') {
+            kind = s[ind_end + 3] == ' ' ? 2 : 3;
+            pend = ind_end + 6;
+        } else if ((s[ind_end] == '-' || s[ind_end] == '*' || s[ind_end] == '+') &&
+                   ind_end + 1 < le && s[ind_end + 1] == ' ') {
             kind = 1;
-            pend = i + 2;
-        } else if (s[i] == '>' && i + 1 < le && s[i + 1] == ' ') {
+            pend = ind_end + 2;
+        } else if (s[ind_end] == '>' && ind_end + 1 < le && s[ind_end + 1] == ' ') {
             kind = 4;
-            pend = i + 2;
-        } else if ((unsigned char)s[i] == 0xE2 && i + 3 <= le) {
-            if (!memcmp(s + i, "\xE2\x98\x90", 3)) kind = 2;        /* ☐ */
-            else if (!memcmp(s + i, "\xE2\x98\x91", 3)) kind = 3;   /* ☑ */
-            else if (!memcmp(s + i, "\xE2\x9C\x98", 3)) kind = 5;   /* ✘ 已取消 */
+            pend = ind_end + 2;
+        } else if ((unsigned char)s[ind_end] == 0xE2 && ind_end + 3 <= le) {
+            if (!memcmp(s + ind_end, "\xE2\x98\x90", 3)) kind = 2;        /* ☐ */
+            else if (!memcmp(s + ind_end, "\xE2\x98\x91", 3)) kind = 3;   /* ☑ */
+            else if (!memcmp(s + ind_end, "\xE2\x9C\x98", 3)) kind = 5;   /* ✘ 已取消 */
             if (kind) {
-                pend = i + 3;
+                pend = ind_end + 3;
                 while (pend < le && s[pend] == ' ') pend++;
             }
         }
         if (kind) {
-            if (n < cap) out[n++] = (cui__mdr){ i, pend, MDR_MARK };
+            /* 缩进也是一个标记位：光标行淡显，其它行不占位（用 x 偏移保留层级） */
+            if (ind_end > i && n < cap) out[n++] = (cui__mdr){ i, ind_end, MDR_MARK };
+            if (n < cap) out[n++] = (cui__mdr){ ind_end, pend, MDR_MARK };
             pf->kind = kind;
-            pf->a = i;
+            pf->a = ind_end;
             pf->b = pend;
+            pf->indent = ind_end - i;
             i = pend;
         }
     }
@@ -821,20 +835,24 @@ static void cui__ed_rich_line(cui_ctx *ui, const cui__ed_paint *p, const char *s
     int n = cui__md_scan(s, ls, le, runs, 192, &pf);
     float x = x0;
     cui_color base = danger ? p->md_danger : p->md_fg;
-    /* 非当前行：把行首标记画成符号（任务框 / 项目符号 / 引用条） */
+    /* 非当前行：把行首标记画成符号（任务框 / 项目符号 / 引用条）。
+     * 缩进用 x 偏移保留，所以多级列表有层级；无序列表按层级换符号。 */
     if (pf.kind && !caret_line) {
+        x = x0 + cui__ed_run_w(ui, CUI_FONT_BODY, p->size, p->tab, p->cw, s, ls, ls + pf.indent);
         if (pf.kind == 4) {
-            cui_draw_rect(ui, (cui_rect){ x0, y, 2, fh }, CUI_CORNERS(1), p->md_dim);
-            x = x0 + 10;
+            cui_draw_rect(ui, (cui_rect){ x, y, 2, fh }, CUI_CORNERS(1), p->md_dim);
+            x += 10;
         } else if (pf.kind == 1) {
-            cui__draw_text_line(ui, CUI_FONT_BODY, p->size, x0, y, base, "\xE2\x80\xA2", 3, false);
-            x = x0 + 14;
+            int lvl = pf.indent / 4;
+            const char *dot = lvl <= 0 ? "\xE2\x80\xA2" : lvl == 1 ? "\xE2\x97\xA6" : "\xE2\x96\xAA";
+            cui__draw_text_line(ui, CUI_FONT_BODY, p->size, x, y, base, dot, 3, false);
+            x += 14;
         } else {
             const char *box = pf.kind == 5 ? "\xE2\x9C\x98" : pf.kind == 3 ? "\xE2\x98\x91" : "\xE2\x98\x90";
             cui_color bc = pf.kind == 5 ? (cui_color){ 198, 74, 74, 255 }
                          : pf.kind == 3 ? p->caret : p->md_dim;
-            cui__draw_text_line(ui, CUI_FONT_BODY, p->size, x0, y, bc, box, 3, false);
-            x = x0 + 18;
+            cui__draw_text_line(ui, CUI_FONT_BODY, p->size, x, y, bc, box, 3, false);
+            x += 18;
         }
     }
     for (int k = 0; k < n; k++) {
@@ -1512,7 +1530,16 @@ static void cui__edf_edit_keys(cui__edf *f) {
     for (int rep = ui->kpressed[CUI_KEY_ENTER]; rep > 0 && !prim; rep--) cui__ed_newline(E, f->lang_kind, f->o->rich);
     if (cui_key_pressed(ui, CUI_KEY_TAB) && !(f->mods & CUI_MOD_CTRL)) {
         s0 = CUI_MIN(e->cursor, e->anchor); s1 = CUI_MAX(e->cursor, e->anchor);
-        if (shift || s1 > s0) cui__ed_indent(E, shift);
+        bool list_line = false;
+        if (f->o->rich && s1 == s0) {
+            /* 列表行按 Tab 是「整行缩进一级」（多级列表），不是在光标处补空格 */
+            int ln = cui__ed_line_of(E, s0);
+            char mk[16];
+            int old_len = 0;
+            list_line = cui__ed_md_marker(E->buf, E->ls[ln], cui__ed_end(E, ln), mk, (int)sizeof mk,
+                                          &old_len) > 0;
+        }
+        if (shift || s1 > s0 || list_line) cui__ed_indent(E, shift);
         else {
             int col = cui__ed_caret_col(E, s0), n = E->use_tabs ? 1 : E->tab - col % E->tab;
             char sp[17];
