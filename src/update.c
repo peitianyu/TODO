@@ -269,7 +269,8 @@ static DWORD WINAPI download_thread(LPVOID p) {
         a->update_state = TP_UPD_FAILED;
         return 0;
     }
-    snprintf(a->update_file, sizeof a->update_file, "%s/%s.new", dir, TP_UPDATE_ASSET);
+    /* 后面要拼进 .cmd 的 move 命令，用反斜杠免得 cmd 把 “/” 当开关 */
+    snprintf(a->update_file, sizeof a->update_file, "%s\\%s.new", dir, TP_UPDATE_ASSET);
     if (!http_download_file(a->update_url, a->update_file, a)) {
         snprintf(a->update_msg, sizeof a->update_msg, "下载失败，检查网络或代理后再试");
         a->update_file[0] = 0;
