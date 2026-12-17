@@ -1002,10 +1002,14 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
             bool danger = false;
             for (int m = 0; m < p->danger_count; m++)
                 if (p->danger_lines[m] == line + 1) { danger = true; break; }
-            cui__ed_rich_line(ui, p, s, ls, le, x0, y + ty, line == p->caret_line, line == p->title_line, fh, danger);
-            /* 图片行：行内显示这张图，并把它多占的行算上 */
+            /* 图片行：只画图，不画 markdown 原文。光标行原来会把 ![](...) 整行当标记
+             * 画出来，图片叠在上面遮不住时路径尾巴就从图右边露出来。 */
             char irel[192];
-            if (p->image_base && ed_line_pick_image(s + ls, le - ls, irel, sizeof irel)) {
+            bool is_img = p->image_base && ed_line_pick_image(s + ls, le - ls, irel, sizeof irel);
+            if (!is_img)
+                cui__ed_rich_line(ui, p, s, ls, le, x0, y + ty, line == p->caret_line, line == p->title_line, fh, danger);
+            if (is_img) {
+                /* 行内显示这张图，并把它多占的行算上 */
                 int iw = 0, ih = 0;
                 cui_texture tex = ed_image_tex(ui, p->st, p->image_base, irel, &iw, &ih);
                 float maxh = (float)(CUI__ED_IMG_LINES - 1) * p->lh + p->lh * 0.85f;
@@ -1050,17 +1054,22 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
         int y = r.y + CUI__ED_INSET + (float)((double)p->caret_vis * p->lh - p->sy);
         int k = p->caret_line - p->first;
         int lsc = p->ls[k] - p->base, lec = p->ls[k + 1] - 1 - p->base;
-        int cp = CUI_CLAMP(p->cursor - p->base, lsc, lec);
-        cui__ed_mctx cctx = { p->text, lsc, lec, p->size, p->tab, p->cw, true, p->caret_line == p->title_line };
-        const cui__ed_mctx *csaved = cui__ed_m;
-        cui__ed_m = p->rich ? &cctx : NULL;
-        float cx = x0 + cui__ed_w(ui, p->size, p->tab, p->cw, p->text, lsc, cp);
-        cui__ed_m = csaved;
-        /* 标题行的字放大到 1.7 倍并上移 6 像素（见 cui__ed_rich_line）：光标条要跟着放大上移，
-         * 否则插在中文标题里的光标会明显比字矮一截、低一截 */
-        float ch = fh, cy = y + ty;
-        if (p->caret_line == p->title_line) { ch = p->size * 1.7f; cy -= 6.0f; }
-        cui_draw_rect(ui, (cui_rect){ roundf(cx * ui->scale) / ui->scale - 0.75f, cy, 1.5f, ch }, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
+        char irel[192];
+        bool img_line = p->rich && p->image_base &&
+                        ed_line_pick_image(p->text + lsc, lec - lsc, irel, sizeof irel);
+        if (!img_line) {   /* 图片行不画原文，也就不画停在原文末尾的光标 */
+            int cp = CUI_CLAMP(p->cursor - p->base, lsc, lec);
+            cui__ed_mctx cctx = { p->text, lsc, lec, p->size, p->tab, p->cw, true, p->caret_line == p->title_line };
+            const cui__ed_mctx *csaved = cui__ed_m;
+            cui__ed_m = p->rich ? &cctx : NULL;
+            float cx = x0 + cui__ed_w(ui, p->size, p->tab, p->cw, p->text, lsc, cp);
+            cui__ed_m = csaved;
+            /* 标题行的字放大到 1.7 倍并上移 6 像素（见 cui__ed_rich_line）：光标条要跟着放大上移，
+             * 否则插在中文标题里的光标会明显比字矮一截、低一截 */
+            float ch = fh, cy = y + ty;
+            if (p->caret_line == p->title_line) { ch = p->size * 1.7f; cy -= 6.0f; }
+            cui_draw_rect(ui, (cui_rect){ roundf(cx * ui->scale) / ui->scale - 0.75f, cy, 1.5f, ch }, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
+        }
     }
     cui_pop_clip(ui);
     /* scrollbars */

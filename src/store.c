@@ -978,23 +978,41 @@ bool tp_open_single(tp_app *a, const char *path) {
     snprintf(n->path, sizeof n->path, "%s", path);
     a->count = 1;
 
-    /* 记下便签目录（新建便签用）；root 与 trash 同步上 */
-    snprintf(a->notes, sizeof a->notes, "%s", path);
-    if (a->notes[0]) {
-        char *s1 = strrchr(a->notes, '/');
-        char *s2 = strrchr(a->notes, '\\');
-        char *slash = s1 > s2 ? s1 : s2;
-        if (slash) *slash = 0;
+    /* 便签目录固定是 <root>/notes（图片 assets/ 在这里）：归档 / 回收站里的便签
+     * 文件不在 notes/ 直属目录，若拿便签所在目录当 notes，`assets/xxx.png` 就全成
+     * 「图片丢失」。只有外部路径（不在本程序 root 下）才退回按便签位置推。 */
+    char app_root[TP_PATH_CAP] = "";
+    const char *env = getenv("TODOPLUS_DIR");
+    if (env && env[0]) snprintf(app_root, sizeof app_root, "%.*s", (int)sizeof app_root - 1, env);
+    else if (!exe_dir(app_root, sizeof app_root)) app_root[0] = 0;
+    bool under_root = false;
+    if (app_root[0]) {
+        size_t bl = strlen(app_root);
+        under_root = strlen(path) > bl && strncmp(path, app_root, bl) == 0 &&
+                     (path[bl] == '/' || path[bl] == '\\');
     }
-    snprintf(a->root, sizeof a->root, "%s", a->notes);
-    if (a->root[0]) {
-        char *s1 = strrchr(a->root, '/');
-        char *s2 = strrchr(a->root, '\\');
-        char *slash = s1 > s2 ? s1 : s2;
-        if (slash) *slash = 0;
+    if (under_root) {
+        snprintf(a->root, sizeof a->root, "%.*s", (int)sizeof a->root - 1, app_root);
+        snprintf(a->notes, sizeof a->notes, "%.480s/notes", app_root);
+    } else {
+        snprintf(a->notes, sizeof a->notes, "%.*s", (int)sizeof a->notes - 1, path);
+        if (a->notes[0]) {
+            char *s1 = strrchr(a->notes, '/');
+            char *s2 = strrchr(a->notes, '\\');
+            char *slash = s1 > s2 ? s1 : s2;
+            if (slash) *slash = 0;
+        }
+        snprintf(a->root, sizeof a->root, "%s", a->notes);
+        if (a->root[0]) {
+            char *s1 = strrchr(a->root, '/');
+            char *s2 = strrchr(a->root, '\\');
+            char *slash = s1 > s2 ? s1 : s2;
+            if (slash) *slash = 0;
+        }
     }
     tp_path_utf8(a->notes, a->notes8, sizeof a->notes8);   /* 图片解码按 UTF-8 认路径 */
     snprintf(a->trash, sizeof a->trash, "%.500s/trash", a->root);
+    snprintf(a->archive, sizeof a->archive, "%.480s/archive", a->notes);
     tp_ensure_dir(a->trash);
 
     long long mt = 0;
