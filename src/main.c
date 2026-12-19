@@ -37,15 +37,62 @@ static UINT quit_msg(void) {
 }
 #endif
 
-/* CUI 内置字体不含中文与 ☐/☑，按顺序挂两份回退字体：中文用系统字体，符号用 DejaVu。 */
+/* CUI 内置字体不含中文与 ☐/☑，按顺序挂回退字体：中文用系统字体，符号用 DejaVu。
+ *
+ * Windows 下用只读文件映射（MapViewOfFile）把字体交给 stb_truetype，不整份读进堆：
+ * simhei 9MB + msyh 19MB + seguisym 2MB 每个进程都 malloc 的话，光字体就 30MB 私有
+ * 内存；映射后只有实际渲染用到的字形页会进工作集，其余页由系统按需换入/回收。
+ * 映射要活到进程退出（CUI 是惰性读字形数据的），所以句柄记在静态表里不释放。 */
+#ifdef _WIN32
+typedef struct { const void *view; HANDLE map, file; } tp_font_map;
+#define TP_FONT_MAP_MAX 16
+static tp_font_map g_font_maps[TP_FONT_MAP_MAX];
+static int g_font_map_count;
+
+static cui_font load_font_mapped(cui_ctx *ui, const char *path) {
+    if (g_font_map_count >= TP_FONT_MAP_MAX) return -1;
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return -1;
+    LARGE_INTEGER size;
+    HANDLE map = NULL;
+    void *view = NULL;
+    if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 0x7fffffffLL) {
+        map = CreateFileMappingA(file, NULL, PAGE_READONLY, 0, 0, NULL);
+        if (map) view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+    }
+    cui_font f = view ? cui_font_load_memory(ui, view, (size_t)size.QuadPart, false) : -1;
+    if (f < 0) {
+        if (view) UnmapViewOfFile(view);
+        if (map) CloseHandle(map);
+        CloseHandle(file);
+        return -1;
+    }
+    g_font_maps[g_font_map_count++] = (tp_font_map){ view, map, file };
+    return f;
+}
+#endif
+
 static void add_fallback(cui_ctx *ui, const char *path) {
+#ifdef _WIN32
+    cui_font f = load_font_mapped(ui, path);
+#else
     cui_font f = cui_font_load_file(ui, path);
+#endif
     if (f < 0) return;
     cui_font_add_fallback(ui, CUI_FONT_BODY, f);
     cui_font_add_fallback(ui, CUI_FONT_MEDIUM, f);
     cui_font_add_fallback(ui, CUI_FONT_DISPLAY, f);
     cui_font_add_fallback(ui, CUI_FONT_MONO, f);
     printf("回退字体: %s\n", path);
+}
+
+/* 默认用 CUI 的软件渲染：Windows 上创建 OpenGL 上下文会把显卡驱动整份加载
+ * （本机 AMD atio6axx.dll 约 69MB + 驱动私有堆，合计 ~90MB），启动内存从
+ * ~20MB 直接变成 150MB+。--gpu 或环境变量 CUI_RENDERER=opengl|gl|gpu 才走
+ * 硬件 OpenGL；AUTO 在没有硬件 GL 的机器上会自己退回软件渲染。 */
+static bool want_hardware_renderer(void) {
+    const char *e = getenv("CUI_RENDERER");
+    return e && (!strcmp(e, "opengl") || !strcmp(e, "gl") || !strcmp(e, "gpu"));
 }
 
 static void load_fonts(cui_ctx *ui) {
@@ -566,7 +613,8 @@ int main(int argc, char **argv) {
         else {
             fprintf(stderr, "用法: %s [--shot out.png] [--frames N] [--open N] [--caret L:C] [--hover N] "
                             "[--note PATH] [--image PATH] [--click X:Y] [--rclick X:Y] [--archive] [--trash] "
-                            "[--copy-png] [--spawn N] [--focus-list] [--update-check] [--dark] [--gpu]\n",
+                            "[--copy-png] [--spawn N] [--focus-list] [--update-check] [--dark] "
+                            "[--gpu (硬件 OpenGL，默认软件渲染)]\n",
                     argv[0]);
             return 2;
         }
@@ -691,7 +739,7 @@ int main(int argc, char **argv) {
         .continuous = shot != NULL || copy_png,
         .no_vsync = shot != NULL || copy_png,
         .theme = dark ? CUI_THEME_DARK : CUI_THEME_LIGHT,
-        .renderer = gpu ? CUI_RENDERER_GPU : CUI_RENDERER_AUTO,
+        .renderer = (gpu || want_hardware_renderer()) ? CUI_RENDERER_AUTO : CUI_RENDERER_SOFTWARE,
         .accent = CUI_ACCENT_AMBER,
     });
     if (!win) {
