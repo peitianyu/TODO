@@ -512,6 +512,7 @@ static void confirm_dialog(cui_ctx *ui, tp_app *a) {
                 if (cui_button(ui, "彻底删除", .variant = CUI_BUTTON_DANGER)) {
                     a->dirty = false;
                     tp_purge_note(a, a->pending_delete);
+                    tp_jumplist_update();
                     a->confirm_delete = false;
                     a->pending_purge = false;
                 }
@@ -528,6 +529,7 @@ static void confirm_dialog(cui_ctx *ui, tp_app *a) {
                 int idx = a->pending_delete;
                 if (idx == a->editor_index) a->editor_open = false;
                 tp_delete_note(a, idx);
+                tp_jumplist_update();   /* 进了回收站就不再出现在跳转列表里 */
                 a->confirm_delete = false;
             }
         }
@@ -542,6 +544,7 @@ static void empty_trash_dialog(cui_ctx *ui, tp_app *a) {
             if (cui_button(ui, "取消")) a->confirm_empty = false;
             if (cui_button(ui, "清空", .variant = CUI_BUTTON_DANGER)) {
                 tp_empty_trash(a);
+                tp_jumplist_update();
                 a->confirm_empty = false;
             }
         }
@@ -582,7 +585,10 @@ static void new_category_dialog(cui_ctx *ui, tp_app *a) {
             if (cui_button(ui, "取消")) a->arc_new_open = false;
             if (cui_button(ui, "归档", .variant = CUI_BUTTON_PRIMARY) || (sent & CUI_SUBMITTED)) {
                 int idx = a->arc_target_name[0] ? tp_find_note(a, a->arc_target_name) : -1;
-                if (a->arc_new[0] && idx >= 0) tp_archive_note(a, idx, a->arc_new);
+                if (a->arc_new[0] && idx >= 0) {
+                    tp_archive_note(a, idx, a->arc_new);
+                    tp_jumplist_update();   /* 归档到子目录后不是 notes\ 下的便签了 */
+                }
                 a->arc_target_name[0] = 0;
                 a->arc_new_open = false;
             }
@@ -1068,18 +1074,23 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
         /* 菜单里选的动作留到循环走完再做：重新排序 / 搬文件都不会发生在遍历中途 */
         if (a->act_kind != TP_ACT_NONE) {
             int ai = a->act_index;
+            bool moved = false;
             if (ai >= 0 && ai < a->count) {
                 if (a->act_kind == TP_ACT_PIN) {
                     tp_set_pinned(a, ai, !a->items[ai].pinned);
                     tp_store_reload(a);
                 } else if (a->act_kind == TP_ACT_ARCHIVE) {
                     tp_archive_note(a, ai, a->act_cat);
+                    moved = true;
                 } else if (a->act_kind == TP_ACT_UNARCHIVE) {
                     tp_unarchive_note(a, ai);
+                    moved = true;
                 } else if (a->act_kind == TP_ACT_RESTORE) {
                     tp_restore_note(a, ai);
+                    moved = true;
                 }
             }
+            if (moved) tp_jumplist_update();   /* 位置变了：跳转列表跟着换 */
             a->act_kind = TP_ACT_NONE;
             a->act_cat[0] = 0;
         }
@@ -1093,8 +1104,10 @@ void tp_ui_list(cui_ctx *ui, tp_app *a) {
                 /* 删除后的 5 秒撤销窗口：左侧统计文字临时让位 */
                 cui_text(ui, "已移到回收站", .size = 11, .color = CUI_COLOR_TEXT_MUTED,
                          .nowrap = true, .width = CUI_FILL);
-                if (cui_button(ui, "撤销", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                if (cui_button(ui, "撤销", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
                     tp_undo_delete(a);
+                    tp_jumplist_update();
+                }
             } else {
                 const char *suffix = a->view == TP_VIEW_TRASH ? "回收站便签"
                                      : a->view == TP_VIEW_ARCHIVE ? "归档便签" : "便签";
@@ -1233,6 +1246,7 @@ void tp_ui_note(cui_ctx *ui, tp_app *a) {    double now = cui_time(ui);
                     if (cui_menu_item(ui, "删除笔记", .icon = CUI_ICON_TRASH_2, .danger = true)) {
                         a->dirty = false;
                         tp_delete_note(a, 0);
+                        tp_jumplist_update();
                         tp_close_window();
                     }
                     cui_menu_separator(ui);

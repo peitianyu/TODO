@@ -647,6 +647,47 @@ int main(void) {
         assert(a.count == 0);
     }
 
+    /* 最近最常用（任务栏跳转列表）：打开次数越多分越高，只取仍存在的前 6 条 */
+    {
+        char rp[8][TP_PATH_CAP];
+        for (int i = 0; i < 8; i++) assert(tp_create_note(&a, rp[i], sizeof rp[i]));
+        for (int i = 0; i < 8; i++) {
+            int idx = -1;
+            for (int j = 0; j < a.count; j++)
+                if (strcmp(a.items[j].path, rp[i]) == 0) idx = j;
+            assert(idx >= 0);
+            assert(tp_load_body(&a, idx));
+            snprintf(a.body, sizeof a.body, "标题 %d\n", i);
+            a.dirty = true;
+            assert(tp_save_body(&a));
+        }
+        for (int i = 0; i < 8; i++)
+            for (int k = 0; k < i + 1; k++) tp_recent_touch(rp[i]);
+
+        char paths[TP_JUMP_LIMIT][TP_PATH_CAP];
+        char titles[TP_JUMP_LIMIT][TP_TITLE_CAP];
+        int n = tp_recent_list(TP_JUMP_LIMIT, paths, titles);
+        assert(n == 6);
+        for (int i = 0; i < 6; i++) {
+            char want_title[32], want_path[TP_PATH_CAP];
+            snprintf(want_title, sizeof want_title, "标题 %d", 7 - i);
+            snprintf(want_path, sizeof want_path, "%s", rp[7 - i]);
+            CHECK(strcmp(titles[i], want_title) == 0);
+            CHECK(strcmp(paths[i], want_path) == 0);
+        }
+
+        /* 删掉最高分的一条：不再出现在列表里，第 7 名补上来 */
+        int top = -1;
+        for (int j = 0; j < a.count; j++)
+            if (strcmp(a.items[j].path, rp[7]) == 0) top = j;
+        assert(top >= 0);
+        assert(tp_delete_note(&a, top));
+        n = tp_recent_list(TP_JUMP_LIMIT, paths, titles);
+        assert(n == 6);
+        CHECK(strcmp(titles[0], "标题 6") == 0);
+        CHECK(strcmp(titles[5], "标题 1") == 0);
+    }
+
     /* 多级、尚不存在的目录也要能自己建 */
 #ifdef _WIN32
     _putenv_s("TODOPLUS_DIR", "tp-test-tmp\\deep\\nested");

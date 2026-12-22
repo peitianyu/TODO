@@ -48,7 +48,7 @@ Use-Toolchain
 
 $winLibs = @(
     "-luser32", "-lgdi32", "-lopengl32", "-lshell32",
-    "-limm32", "-ldwmapi", "-lcomdlg32", "-lole32", "-lwininet", "-lws2_32"
+    "-limm32", "-ldwmapi", "-lcomdlg32", "-lole32", "-luuid", "-lwininet", "-lws2_32"
 )
 
 function Cui-Sources {

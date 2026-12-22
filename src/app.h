@@ -20,7 +20,7 @@
 #define TP_TAGS_MAX  24    /* 列表顶部最多显示几个标签 */
 
 /* 应用版本：改这里时同步 src/app.rc 的 FILEVERSION（scripts/release.ps1 核对两边） */
-#define TP_APP_VERSION "1.8.0"
+#define TP_APP_VERSION "1.9.0"
 /* 检查更新走的仓库与 release 里的程序附件名 */
 #define TP_REPO_SLUG   "peitianyu/TODO"
 #define TP_UPDATE_ASSET "app.exe"
@@ -189,6 +189,13 @@ bool tp_open_single(tp_app *a, const char *path);
 /* 上次打开的窗口：读回上次的便签路径（文件已不在时返回 false）；note_path 传 NULL/"" 记成列表 */
 bool tp_last_open_note(char *out, size_t cap);
 bool tp_last_open_save(const char *note_path);
+/* 最近最常用（任务栏跳转列表用）：state/recent.tsv 记打开次数与最后打开时间 */
+#define TP_JUMP_LIMIT 6
+void tp_recent_touch(const char *note_path);
+/* 取最近最常用的前 limit 条仍存在的便签（limit <= TP_JUMP_LIMIT），
+ * out_paths / out_titles 至少能放 limit 项；返回实际条数 */
+int  tp_recent_list(int limit, char out_paths[][TP_PATH_CAP],
+                    char out_titles[][TP_TITLE_CAP]);
 bool tp_new_note_near(const char *note_path, char *out, size_t cap);
 bool tp_save_body(tp_app *a);
 bool tp_create_note(tp_app *a, char *out, size_t cap);
@@ -312,6 +319,13 @@ bool tp_note_has_tag(const tp_note *n, const char *tag);
 void tp_format_date(long long mtime, char *out, size_t cap);
 
 /* ---- window.c ---- */
+/* ---- jumplist.c：任务栏跳转列表（最近最常用的便签） ---- */
+/* 启动最早期调用：设 AppUserModelID（任务栏按它分组），给任务栏/开始菜单里指向本 exe
+ * 的快捷方式补上同一个 ID，并初始化 COM。非 Windows 为空操作。 */
+void tp_jumplist_init(void);
+/* 按 tp_recent_list 重建跳转列表里的「最近常用」分类；失败不影响界面 */
+void tp_jumplist_update(void);
+
 /* 窗口位置/大小记忆：<root>/state/windows/<key>.ini，每个窗口一份，不进便签 md */
 bool tp_window_placement_load(const char *root, const char *key, cui_window_placement *out);
 bool tp_window_placement_save(const char *root, const char *key, const cui_window_placement *p);

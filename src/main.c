@@ -575,6 +575,7 @@ static bool copy_window_image(cui_app *win, cui_ctx *ui) {
 }
 
 int main(int argc, char **argv) {
+    tp_jumplist_init();   /* AppUserModelID + COM：要在建任何窗口之前（任务栏跳转列表用） */
     const char *shot = NULL;
     const char *note_path = NULL;
     const char *image_path = NULL;
@@ -666,6 +667,8 @@ int main(int argc, char **argv) {
             note_mode = false;
         } else if (!shot && !copy_png) {
             tp_last_open_save(note_path);   /* 记住这条便签，下次接着开 */
+            tp_recent_touch(note_path);     /* 记一次使用：任务栏跳转列表按「最近最常用」排 */
+            tp_jumplist_update();
         }
     }
     if (!note_mode && !image_mode) {
@@ -680,7 +683,10 @@ int main(int argc, char **argv) {
             fputs("无法初始化数据目录（HOME / USERPROFILE / TODOPLUS_DIR）\n", stderr);
             return 1;
         }
-        if (!shot && !copy_png) tp_last_open_save(NULL);   /* 开的是列表：下次启动仍开列表 */
+        if (!shot && !copy_png) {
+            tp_last_open_save(NULL);   /* 开的是列表：下次启动仍开列表 */
+            tp_jumplist_update();      /* 已删 / 已归档的便签别留在跳转列表里 */
+        }
         app.force_hover = hover_index;
         app.selected = -1;
         if (start_archive) {

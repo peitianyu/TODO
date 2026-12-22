@@ -1075,6 +1075,201 @@ bool tp_last_open_save(const char *note_path) {
     return ok;
 }
 
+/* ---- 最近最常用（任务栏跳转列表用） ------------------------------------
+ * 存 <root>/state/recent.tsv，每行：次数<TAB>最后打开(unix 秒)<TAB>便签路径。
+ * 每次打开一条便签记一次；排序分 = 次数 / (1 + 距今天数/7)（一周衰减一半），
+ * 兼顾「最近」与「常用」。取仍然存在的前 N 条交给 jumplist.c。 */
+#define TP_RECENT_KEEP 64
+typedef struct {
+    int count;
+    long long last;
+    char path[TP_PATH_CAP];
+} tp_recent_row;
+
+static bool recent_same_path(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+        if (ca == '/') ca = '\\';
+        if (cb == '/') cb = '\\';
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return *a == *b;
+}
+
+static bool recent_paths(char *dir, size_t dcap, char *file, size_t fcap) {
+    char base[TP_PATH_CAP];
+    if (!last_open_base(base, sizeof base)) return false;
+    if (dir) snprintf(dir, dcap, "%.430s/state", base);
+    if (file) snprintf(file, fcap, "%.430s/state/recent.tsv", base);
+    return true;
+}
+
+static int recent_load(tp_recent_row *rows, int max) {
+    char path[TP_PATH_CAP];
+    if (!rows || max <= 0 || !recent_paths(NULL, 0, path, sizeof path)) return 0;
+    size_t len = 0;
+    char *buf = read_file(path, &len);
+    if (!buf) return 0;
+    int n = 0;
+    char *p = buf;
+    while (*p && n < max) {
+        char *e = strchr(p, '\n');
+        if (e) *e = 0;
+        size_t ln = strlen(p);
+        while (ln && p[ln - 1] == '\r') p[--ln] = 0;
+        char *t1 = strchr(p, '\t');
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (t1 && t2 && t2[1]) {
+            *t1 = 0;
+            *t2 = 0;
+            rows[n].count = atoi(p);
+            rows[n].last = atoll(t1 + 1);
+            if (rows[n].count < 1) rows[n].count = 1;
+            snprintf(rows[n].path, sizeof rows[n].path, "%s", t2 + 1);
+            if (rows[n].path[0]) n++;
+        }
+        if (!e) break;
+        p = e + 1;
+    }
+    free(buf);
+    return n;
+}
+
+static void recent_save(const tp_recent_row *rows, int n) {
+    char dir[TP_PATH_CAP], path[TP_PATH_CAP], tmp[TP_PATH_CAP + 8];
+    if (!recent_paths(dir, sizeof dir, path, sizeof path)) return;
+    if (!tp_ensure_dir(dir)) return;
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    bool ok = true;
+    for (int i = 0; i < n; i++)
+        if (fprintf(f, "%d\t%lld\t%s\n", rows[i].count, rows[i].last, rows[i].path) < 0) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove(tmp); return; }
+#ifdef _WIN32
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) remove(tmp);
+#else
+    if (rename(tmp, path) != 0) remove(tmp);
+#endif
+}
+
+void tp_recent_touch(const char *note_path) {
+    if (!note_path || !note_path[0]) return;
+    tp_recent_row rows[TP_RECENT_KEEP];
+    int n = recent_load(rows, TP_RECENT_KEEP);
+    long long now = (long long)time(NULL);
+
+    int at = -1;
+    for (int i = 0; i < n; i++)
+        if (recent_same_path(rows[i].path, note_path)) { at = i; break; }
+
+    tp_recent_row cur;
+    memset(&cur, 0, sizeof cur);
+    snprintf(cur.path, sizeof cur.path, "%s", note_path);
+    if (at >= 0) {
+        cur = rows[at];
+        if (cur.count < 99999) cur.count++;
+    } else {
+        cur.count = 1;
+    }
+    cur.last = now;
+
+    /* 最近打开的排到文件最前；满了丢最旧的 */
+    if (at >= 0) {
+        for (int i = at; i > 0; i--) rows[i] = rows[i - 1];
+    } else {
+        if (n < TP_RECENT_KEEP) n++;
+        for (int i = n - 1; i > 0; i--) rows[i] = rows[i - 1];
+    }
+    rows[0] = cur;
+    recent_save(rows, n);
+}
+
+/* 跳转列表条目的标题：正文第一行有内容的文字（与列表卡片的标题同一套剥标记），
+ * 读不到就退回文件名（去掉 .md）。 */
+static void recent_title(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+    size_t len = 0;
+    char *buf = read_file(path, &len);
+    if (buf) {
+        size_t fl = 0;
+        int color = TP_YELLOW;
+        bool pinned = false, ontop = false, sticker = false;
+        int opacity = 0;
+        size_t off = parse_front(buf, len, &color, &pinned, &ontop, &sticker, &opacity,
+                                 NULL, NULL, NULL, 0, &fl);
+        const char *p = buf + off, *end = buf + len;
+        while (p < end) {
+            size_t ln = line_len(p), sl = 0;
+            const char *s = skip_marker(p, ln, &sl);
+            if (sl) {
+                copy_trim(out, cap, s, sl);
+                strip_trailing_meta(out);
+                break;
+            }
+            p = line_next(p);
+        }
+        free(buf);
+    }
+    if (!out[0]) {
+        const char *b1 = strrchr(path, '/'), *b2 = strrchr(path, '\\');
+        const char *b = b2 > b1 ? b2 : b1;
+        b = b ? b + 1 : path;
+        snprintf(out, cap, "%s", b);
+        size_t n = strlen(out);
+        if (n > 3 && strcmp(out + n - 3, ".md") == 0) out[n - 3] = 0;
+    }
+}
+
+typedef struct {
+    double score;
+    long long last;
+    int idx;
+} recent_pick;
+
+static int cmp_recent_pick(const void *pa, const void *pb) {
+    const recent_pick *x = pa, *y = pb;
+    if (x->score < y->score) return 1;
+    if (x->score > y->score) return -1;
+    if (x->last < y->last) return 1;
+    if (x->last > y->last) return -1;
+    return 0;
+}
+
+int tp_recent_list(int limit, char out_paths[][TP_PATH_CAP],
+                   char out_titles[][TP_TITLE_CAP]) {
+    if (!out_paths || !out_titles || limit <= 0) return 0;
+    if (limit > TP_JUMP_LIMIT) limit = TP_JUMP_LIMIT;
+
+    tp_recent_row rows[TP_RECENT_KEEP];
+    int n = recent_load(rows, TP_RECENT_KEEP);
+    long long now = (long long)time(NULL);
+    recent_pick picks[TP_RECENT_KEEP];
+    int pn = 0;
+    for (int i = 0; i < n; i++) {
+        if (!file_mtime(rows[i].path, NULL)) continue;   /* 已删 / 已移走 */
+        double age = rows[i].last < now ? (double)(now - rows[i].last) / 86400.0 : 0.0;
+        picks[pn].score = (double)rows[i].count / (1.0 + age / 7.0);
+        picks[pn].last = rows[i].last;
+        picks[pn].idx = i;
+        pn++;
+    }
+    qsort(picks, (size_t)pn, sizeof picks[0], cmp_recent_pick);
+
+    int out_n = 0;
+    for (int i = 0; i < pn && out_n < limit; i++) {
+        const char *path = rows[picks[i].idx].path;
+        snprintf(out_paths[out_n], TP_PATH_CAP, "%s", path);
+        recent_title(path, out_titles[out_n], TP_TITLE_CAP);
+        out_n++;
+    }
+    return out_n;
+}
+
 int tp_find_note(tp_app *a, const char *name) {    for (int i = 0; i < a->count; i++)
         if (strcmp(a->items[i].name, name) == 0) return i;
     return -1;
